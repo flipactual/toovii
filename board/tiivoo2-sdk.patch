@@ -222,7 +222,7 @@ index b5475b0..18522f6 100644
 +    }
 +}
 diff --git a/sdk/apps/soundbox/board/br28/board_jl701n_demo/board_jl701n_demo_cfg.h b/sdk/apps/soundbox/board/br28/board_jl701n_demo/board_jl701n_demo_cfg.h
-index a3906bd..43dab9c 100644
+index a3906bd..f5b9b36 100644
 --- a/sdk/apps/soundbox/board/br28/board_jl701n_demo/board_jl701n_demo_cfg.h
 +++ b/sdk/apps/soundbox/board/br28/board_jl701n_demo/board_jl701n_demo_cfg.h
 @@ -37,9 +37,9 @@
@@ -319,24 +319,6 @@ index a3906bd..43dab9c 100644
  #endif/*MIC_PWR_FROM_MIC_BIAS*/
  
  //使用内部mic_ldo供电(Port:PA0)
-@@ -877,7 +878,7 @@ DAC硬件上的连接方式,可选的配置：
- //                                  蓝牙配置                                       //
- //*********************************************************************************//
- #define TCFG_USER_TWS_ENABLE                	  0   //tws功能使能
--#define TCFG_USER_BLE_ENABLE                	  0   //BLE功能使能
-+#define TCFG_USER_BLE_ENABLE                	  1   //BLE功能使能
- #define TCFG_USER_BT_CLASSIC_ENABLE         	  1   //经典蓝牙功能使能
- #define TCFG_BT_SUPPORT_AAC                 	  1   //AAC格式支持
- #define TCFG_BT_SUPPORT_LHDC                 	  0   //LHDC格式支持
-@@ -1019,7 +1020,7 @@ DAC硬件上的连接方式,可选的配置：
- //*********************************************************************************//
- //                                  AI配置                                       //
- //*********************************************************************************//
--// #define CONFIG_APP_BT_ENABLE // AI功能、流程总开关
-+#define CONFIG_APP_BT_ENABLE // AI功能、流程总开关
- 
- ///注意：以下功能配置只选其一
- #ifdef CONFIG_APP_BT_ENABLE
 diff --git a/sdk/apps/soundbox/board/br28/board_jl701n_demo/board_jl701n_demo_global_build_cfg.h b/sdk/apps/soundbox/board/br28/board_jl701n_demo/board_jl701n_demo_global_build_cfg.h
 index e376b9b..305dc04 100644
 --- a/sdk/apps/soundbox/board/br28/board_jl701n_demo/board_jl701n_demo_global_build_cfg.h
@@ -396,7 +378,7 @@ index 225b77d..d06a005 100644
  #endif/*TCFG_DEV_UPDATE_IF_NOFILE_ENABLE*/
              } else {
 diff --git a/sdk/cpu/br28/tools/isd_config_rule.c b/sdk/cpu/br28/tools/isd_config_rule.c
-index 6a7e863..17e5e61 100644
+index 6a7e863..cccdfb7 100644
 --- a/sdk/cpu/br28/tools/isd_config_rule.c
 +++ b/sdk/cpu/br28/tools/isd_config_rule.c
 @@ -113,6 +113,7 @@ DB_UPDATE_DATA = YES; //generate db_update_data.bin
@@ -407,7 +389,17 @@ index 6a7e863..17e5e61 100644
  #endif 				//CONFIG_DOUBLE_BANK_ENABLE
  
  FORCE_4K_ALIGN = YES; // force aligin with 4k bytes
-@@ -156,10 +157,10 @@ SUPPORTED_LIST = A, B, M, N, O, P;
+@@ -140,7 +141,8 @@ LOADER_BAUD_RATE = CONFIG_LOADER_BAUD_RATE;
+ LOADER_ASK_BAUD_RATE = CONFIG_LOADER_ASK_BAUD_RATE;
+ BEFORE_LOADER_WAIT_TIME = CONFIG_BREFORE_LOADER_WAIT_TIME;
+ SERIAL_SEND_KEY = CONFIG_SERIAL_SEND_KEY;
+-OTP_CFG_SIZE=512;
++/* Tiivoo-2: stock image has no otp_cfg entry */
++// OTP_CFG_SIZE=512;
+ 
+ #if CONFIG_ANC_ENABLE
+ COMPACT_SETTING = YES;
+@@ -156,11 +158,11 @@ SUPPORTED_LIST = A, B, M, N, O, P;
  
  [FW_ADDITIONAL]
  #if ((RCSP_MODE != RCSP_MODE_OFF) && ((defined(TCFG_BROADCAST_ENABLE) && (TCFG_BROADCAST_ENABLE == 1)) || (defined(TCFG_CONNECTED_ENABLE) && (TCFG_CONNECTED_ENABLE == 1))))
@@ -416,11 +408,13 @@ index 6a7e863..17e5e61 100644
  (file = file--authrun-JL701N-id-555.tkn:type=0xec)
  #else
 -FILE_LIST = (file = ota.bin: type = 100),\
-+FILE_LIST = (file = ota.bin: type = 100),\
- (file = file--authrun-JL701N-id-555.tkn:type=0xec)
+-(file = file--authrun-JL701N-id-555.tkn:type=0xec)
++/* Tiivoo-2: stock ufw has no authrun token */
++FILE_LIST = (file = ota.bin: type = 100)
  #endif
  
-@@ -188,7 +189,8 @@ EX_FLASH_IO = 4_PC01_PC02_PC04_PC05_PC00;	//data_width / CLK_pin / DO_pin / DI_p
+ 
+@@ -188,7 +190,8 @@ EX_FLASH_IO = 4_PC01_PC02_PC04_PC05_PC00;	//data_width / CLK_pin / DO_pin / DI_p
  #endif
  
  #ifdef CONFIG_UPDATE_JUMP_TO_MASK
@@ -430,3 +424,18 @@ index 6a7e863..17e5e61 100644
  #endif
  
                /* #0:disable */
+@@ -259,6 +262,14 @@ CONFIG_CUSTOM_CFG3_TYPE = CONFIG_CUSTOM_CFG3_VALUE;
+ 
+ //#############################################################################################################################################
+ 
++/* Tiivoo-2: match the stock flash layout exactly (from tiivoo.ufw headers):
++   PRCT 0..0x1D0000, VM 0x1D0000+0x2E000, BTIF 0x1FE000, key_mac 0x1FF000.
++   Stock Divoom firmware refuses (hangs on) an update whose layout differs, and a moved BTIF
++   would overwrite the speaker's Bluetooth/RF data. */
++#define CONFIG_VM_ADDR		0x1D0000
++#define CONFIG_VM_LEAST_SIZE	0x2E000
++#define CONFIG_BTIF_ADDR	0x1FE000
++#define CONFIG_PRCT_LEN		0x1D0000
+ #ifndef CONFIG_VM_ADDR
+ #define CONFIG_VM_ADDR		0
+ #endif

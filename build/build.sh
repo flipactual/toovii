@@ -21,5 +21,9 @@ ulimit -n 8192
 # The SDK's Linux post-build (download.sh) calls Jieli-internal tools and always fails;
 # build only the ELF here and package with our own script.
 make -j"$(nproc)" pre_build && make -j"$(nproc)" cpu/br28/tools/sdk.elf
+# Divoom's own update loader (stock refuses/hangs on the SDK's older one); needs the stock .ufw + jl-misctools
+if [ -n "${TIIVOO_STOCK_UFW:-}" ]; then
+  python3 "$HERE/../tools/stock_loader.py" "${JL_MISCTOOLS:?set JL_MISCTOOLS=<jl-misctools>/firmware}" "$TIIVOO_STOCK_UFW" "$SRC/sdk/cpu/br28/tools/ota.bin"
+fi
 # Tiivoo-2 chip key 0x3496 (made with jl-misctools keyfile/keyfgen.py); JL_KEY overrides
 JL_KEY=${JL_KEY:-$HERE/tiivoo-3496.key} "$HERE/jl-postbuild.sh" "$SRC/sdk"

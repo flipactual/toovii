@@ -55,3 +55,21 @@ Jieli's own BLE update (RCSP, `CONFIG_APP_BT_ENABLE` + `TCFG_USER_BLE_ENABLE 1`)
 It keeps the TF-first order: `dev_status_event_filter` opens `update.ufw` on the card and starts the update,
 and only schedules `tiivoo2_test_card_once` when no file is found; board_init only adds the 15 s fallback.
 Unproven on hardware: SDK TF-card update and RCSP update. Dongle remains the last resort.
+
+## v3 hang and test build v5 (2026-11-29)
+
+v3 went over fine (`0x99 00 01`), then sat on Divoom's "Device is being upgraded" screen with Bluetooth up but
+the app unresponsive. Power-cycling booted stock normally. In stock, boot fn 0x602911a opens the update file and
+calls the SDK single-bank prep (0x613eecc, "single bank update"); when its check (0x613e618) fails, the code
+loops on delay(10) forever waiting for a reset. So the file was rejected before anything was erased.
+
+Comparing the .ufw entries against stock showed why our files were wrong:
+- Flash layout differed: VM at 0x112000 (stock 0x1D0000, 0x2E000 long), BTIF moved to 0x1FD000 with an EXIF
+  area at stock's BTIF address 0x1FE000, plus an otp_cfg entry. Installing that would have overwritten the
+  speaker's Bluetooth/RF data. Now pinned in isd_config_rule.c (`CONFIG_VM_ADDR`, `CONFIG_BTIF_ADDR`, ...).
+- Install loader: stock ships `OTA_LOADER @20240105`, the SDK `@20230803`. `tools/stock_loader.py` rebuilds
+  Divoom's loader in raw ota.bin form from the stock .ufw (method checked by rebuilding the SDK's own ota.bin
+  byte-for-byte); v5's ota.bin entry is byte-identical to stock's. Only v_ota.bin (a 64-byte version tag) differs.
+- Dropped the authrun token entry (stock has none). Still different: our image also carries `flash2.bin`.
+
+v5 = v2 features (TF check before drawing) + the three fixes above. Header, uboot.boot and isd_config.ini match stock.
