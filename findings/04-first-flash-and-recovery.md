@@ -2,8 +2,7 @@
 
 ## Go / no-go
 
-**NO-GO until the dongle is here and a full 2 MB flash dump is saved.**
-**GO after that** with `tiivoo2-testcard.ufw`.
+**NO-GO until the dongle is here and a full 2 MB flash dump is saved.** Flashing is dongle-only (see Step 2).
 
 ## Candidate
 
@@ -44,13 +43,12 @@ Flash back to stock soon after testing.
 
 ## Step 2: flash the test card
 
-Use the TF card. Stock firmware already accepts SD updates (CRC-checked, not signed):
-copy `tiivoo2-testcard.ufw` to the card root as `update.ufw`, insert, power on, and remove the card after it reboots.
+**The TF card route does not work on stock.** Tested 2026-11-29: the card mounts, but neither our `.ufw` nor stock `tiivoo.ufw` (as `update.ufw`) triggers an update, at boot or on insert. Divoom has card updates switched off.
 
-(A `.ufw` is not a raw flash image, so don't `write` it with jl-uboot-tool.)
+So the first flash goes through the dongle. The build also outputs a raw image (`jl_isd.bin`, about 1 MB) for `jluboottool.py 'write 0 …'`. Check it against the backup before writing it.
 
 ## Recovery
 
-1. **Our firmware boots:** put stock `tiivoo.ufw` on the TF card root as `update.ufw` and power on. Our build keeps SD update on the TF pins with the same PID/VID.
+1. **Our firmware boots:** our build keeps SD update on the TF pins, so stock `tiivoo.ufw` as `update.ufw` on the card should work (not yet tested).
 2. **It doesn't boot:** enter ROM download mode with the dongle (it lives in mask ROM, so flash contents can't break it) and restore:
    `sudo python3 jluboottool.py --device /dev/sgX 'write 0 tiivoo2-flash-backup.bin'`
