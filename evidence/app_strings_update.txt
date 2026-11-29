@@ -1,0 +1,251 @@
+	Zble_ota.bin
+ mnt/sdfile/res/eq_cfg_hw.bin
+"3DUfw
+%s/%d/%d.bin
+%s/update.ufw
+%s: it fails to request update!
+%s: it finish to update divoom file!
+%s: we will update device
+%s:no divoomtest.bin file
+*.bin
+---loader all data verify ok:%x %x
+/*.UFW
+;[LE_TRANS]update_request:-%d-%d-%d-%d-
+<Error>: [APP-UPDATE]ota addr err
+<Error>: [LL_EXT_ADV]Acad ch update error
+<Error>: [LMP]lmp update exit conn is null
+<Error>: [LMP]lmp update init conn is null
+<Error>: [TEST-UPDATE]bt save conn info fail!
+<Error>: [UPDATE]
+<Error>: [UPDATE]<<not find ufw flash file match>>
+<Error>: [UPDATE]calc_loader_area_info_err:%d
+<Error>: [UPDATE]chip_info_check err:%x
+<Error>: [UPDATE]flash_bin head cnt over:%x
+<Error>: [UPDATE]loader size is too large
+<Error>: [UPDATE]loader_suppose_addr:%x  valid_vm_start_addr:%x
+<Error>: [UPDATE]malloc read buf fail
+<Error>: [UPDATE]new vm addr:%x new vm_size:%x local_vm_addr:%x vm_size:%x
+<Error>: [UPDATE]new_fw_size:%x act_size:%x ld_len:%x lc_fw_size:%x
+<Error>: [UPDATE]not find target update type loader
+<Error>: [UPDATE]ota_loader_head_check err
+<Error>: [UPDATE]read addr:%x len:%x err
+<Error>: [UPDATE]res file:%s head crc err
+<Error>: [UPDATE]ufw app code head crc verify err
+<Error>: [UPDATE]ufw flash head crc verify err
+<Error>: [UPDATE]update module init err
+<Error>: [UPDATE]update task already had run
+<Error>: [UPDATE]update_file size is too large
+<Error>: [UPDATE]write addr:%x len:%x err
+<Error>: [UPDATE]writen conntent verify fail
+>>>loader_len:0x%x res_area_len:0x%x total_len:0x%x
+Alarm/DevUpdate
+CountUpDate
+Device/NoticeClockUpdate
+Device/UpdateDevicePublicIP
+Device/UpdateLogLevel
+Device/UpdatePCParaInfo
+FileV2/GetUpdateFileV3
+LOADER.BIN
+SPP_APP_UPDATE_FILE_INFO: we will give up the update file beacuse downing %d!
+SPP_APP_UPDATE_FILE_INFO: we will give up the update file beacuse the download %d
+Sys/DevUpdateConf
+Sys/PushUpdate
+TimePlanUpdateTime
+Tomato/DevUpdate
+UPDATE-@20231030-$358cb32
+UpdateFlag
+UpdateSuccessV2
+UpdateTime
+Update_firmware
+Zble_app_ota.bin
+Zedr_ota2.bin
+Znor_ota.bin
+Zsd_update2.bin
+Zspp_app_ota.bin
+Zuart_user.bin
+Zusb_hid_ota.bin
+Zusb_update2.bin
+[Info]: [APP-UPDATE]<--------update_result_deal=0x%x %x--------->
+[Info]: [APP-UPDATE]ext_fill :
+[Info]: [APP-UPDATE]succ report stored
+[Info]: [APP-UPDATE]type:%x state:%x code:%x
+[Info]: [BT] BT_STATUS_SNIFF_STATE_UPDATE 
+[Info]: [TEST-UPDATE]close ble hw
+[Info]: [TEST-UPDATE]msg:%x
+[Info]: [TEST-UPDATE]state:%x err:%x
+[Info]: [TEST-UPDATE]testbox msg handle reg:%x
+[Info]: [TEST-UPDATE]wait discon
+[Info]: [UPDATE]
+[Info]: [UPDATE]---DOWNLOAD LOADER COMPLETE!
+[Info]: [UPDATE]---part_update_encrypt_key_check succ
+[Info]: [UPDATE]--NEW suppose_addr:%x
+[Info]: [UPDATE]<<<<update_type:%x>>>>>>>>
+[Info]: [UPDATE]>>>>>ufw_flash_file_info:addr:%x len:%x
+[Info]: [UPDATE]>>>malloc update buf fail
+[Info]: [UPDATE]>>>malloc update_ctrl_t fail
+[Info]: [UPDATE]SEC_ERASE:%x %x
+[Info]: [UPDATE]app code content calc_crc:%x head_crc:%x
+[Info]: [UPDATE]boot_offset:%x sfc_base:%x
+[Info]: [UPDATE]create update task
+[Info]: [UPDATE]cur_vm_data_len:%d   loader_len:0x%x
+[Info]: [UPDATE]curr_erase:%x bank_addr:%x size:%x
+[Info]: [UPDATE]dev read err
+[Info]: [UPDATE]dev write err
+[Info]: [UPDATE]erase reserve align:%x %x
+[Info]: [UPDATE]erase_block_addr = 0x%x %x
+[Info]: [UPDATE]erase_first_unit:%x %x
+[Info]: [UPDATE]erase_page_addr = 0x%x %x
+[Info]: [UPDATE]erase_page_addr = 0x%x 0x%x
+[Info]: [UPDATE]erase_sec_addr = 0x%x %x
+[Info]: [UPDATE]file_head_crc:%x crc_temp:%x
+[Info]: [UPDATE]find app code file
+[Info]: [UPDATE]find file cnt:%x
+[Info]: [UPDATE]find target update type :%s
+[Info]: [UPDATE]find vm file head:%x %x
+[Info]: [UPDATE]flash head crc verify err
+[Info]: [UPDATE]flash_app_area_head adrr:%x
+[Info]: [UPDATE]flash_bin_addr:%x
+[Info]: [UPDATE]head crc verify ok
+[Info]: [UPDATE]idle read en:%x
+[Info]: [UPDATE]loader download err:%x
+[Info]: [UPDATE]loader download process err
+[Info]: [UPDATE]loader_addr:%x len:%x
+[Info]: [UPDATE]loader_area_addr:%x len:%x
+[Info]: [UPDATE]loader_data_verify err
+[Info]: [UPDATE]loader_data_verify ok
+[Info]: [UPDATE]loader_suppose_addr:%x  valid_vm_start_addr:%x
+[Info]: [UPDATE]local sector_align_mode:%x
+[Info]: [UPDATE]match flash bin num:%x
+[Info]: [UPDATE]match_name:%s
+[Info]: [UPDATE]new_fw_size:%x flash_cap:%x load_len:%x local_fw_size:%x
+[Info]: [UPDATE]not compare pid
+[Info]: [UPDATE]not compare vid
+[Info]: [UPDATE]not find ufw vm head
+[Info]: [UPDATE]ota loader %x crc verify ok
+[Info]: [UPDATE]p_update_op not register
+[Info]: [UPDATE]part_file_name:%s crc err
+[Info]: [UPDATE]part_file_name:%s crc succ
+[Info]: [UPDATE]pid compare:%s %s
+[Info]: [UPDATE]read ufw flash_bin addr:%x
+[Info]: [UPDATE]remote_file:addr:%x local_addr:%x len:%x
+[Info]: [UPDATE]res file:%s target_addr:%x
+[Info]: [UPDATE]reser_addr:%x
+[Info]: [UPDATE]support_vm_data_keep, vm_reverse_addr = 0x%x __SECTOR_ALIGN:0x%x vm_saddr:0x%x
+[Info]: [UPDATE]total_len: 0x%x
+[Info]: [UPDATE]ufw align_sector_mode not match:%x %x
+[Info]: [UPDATE]ufw flash not match fsversion:%x %x
+[Info]: [UPDATE]ufw head check err
+[Info]: [UPDATE]ufw offset_coeff not match:%x %x
+[Info]: [UPDATE]update module init ok
+[Info]: [UPDATE]update_part:%s fail,err_code:%d
+[Info]: [UPDATE]update_part:%s succ
+[Info]: [UPDATE]user key decode succ
+[Info]: [UPDATE]verify_file-addr:%x len:%x
+[Info]: [UPDATE]vid compare:%s %s
+[Info]: [UPDATE]writen conntent verify succ
+[Info]: [VM][VM UPDATE RECOVER]
+[Info]: [VM]match ota.bin :%s
+[LE_TRANS]-update_rsp: %02x
+[LE_TRANS]APP HCI_SUBEVENT_LE_PHY_UPDATE %s
+ble test update exit
+cfg_tool.bin
+divoom_alarm_menu_update_alarm
+divoom_alarm_send_update_alarm_info
+divoom_alarm_update_dialy_one_info
+divoom_alarm_update_one_alarm_info
+divoom_app_tool_count_cnt_update
+divoom_bullet_screen_menu_update_message
+divoom_clock_config_create_sys_clock_update_time_file
+divoom_clock_config_get_clock_update_time
+divoom_clock_config_save_clock_update_file_from_queue
+divoom_clock_config_save_clock_update_time
+divoom_clock_manage_update_clock_app_conf
+divoom_clock_manage_update_clock_sys_conf
+divoom_clock_schedule_update
+divoom_config_update_system_info
+divoom_disp_clock_update
+divoom_disp_event_update
+divoom_disp_popup_image_id_update
+divoom_file_version_manage_update_file_version
+divoom_font_manage_update_font_id_list
+divoom_hot_manage_update_hot_image
+divoom_light_music_update_mode: %d
+divoom_lvgl_divoom_text_ctrl_update_disp_message
+divoom_memorial_json_get_update_list_respone_unpack
+divoom_os_com_update_system_time
+divoom_power_control_update
+divoom_product_test_charge_update: %d
+divoom_product_test_sd_update: %d
+divoom_product_test_update_mode
+divoom_product_test_update_mode: we will test : %d
+divoom_screen_save_write_flash: it is ok update  
+divoom_sys_animation_menu_update_flush
+divoom_tomato_time_update_focus_record
+divoom_tomato_time_update_one_tomato_info
+divoom_tomato_time_update_tomato_list_end
+divoom_update_copy_handle
+divoom_update_data_check_update
+divoom_update_data_copy_file
+divoom_update_device_check_timeout: send!
+divoom_update_device_check_update
+divoom_update_device_exit
+divoom_update_device_exit: %d, %d
+divoom_update_device_init
+divoom_update_device_init: %d, %d, 
+divoom_update_device_init: hd version; %d, %d
+divoom_update_device_init:it fail to malloc!
+divoom_update_device_init:we give up update info %d, %d!
+divoom_update_firmware_menu_exit
+divoom_update_firmware_menu_init
+divoom_weather_net_temp_update_disp_type
+divoomtest.bin
+flash.bin
+flash2.bin
+group1/M00/DA/89/eEwpPWDUgcmEXprDAAAAAJBMUFw6601956
+led_update_finish
+led_update_start
+ll_update_send_data_handle
+mnt/sdfile/res/1.bin
+mnt/sdfile/res/10.bin
+mnt/sdfile/res/11.bin
+mnt/sdfile/res/12.bin
+mnt/sdfile/res/13.bin
+mnt/sdfile/res/14.bin
+mnt/sdfile/res/15.bin
+mnt/sdfile/res/16.bin
+mnt/sdfile/res/2.bin
+mnt/sdfile/res/3.bin
+mnt/sdfile/res/4.bin
+mnt/sdfile/res/5.bin
+mnt/sdfile/res/6.bin
+mnt/sdfile/res/7.bin
+mnt/sdfile/res/8.bin
+mnt/sdfile/res/9.bin
+mnt/sdfile/res/cfg_tool.bin
+mnt/sdfile/res/p11_code.bin
+open update file err!!!
+ota.bin
+register_ll_update_handle
+res.bin
+reserve_saddr:0x%x  loader_area_len:0x%x
+send app cancle update firmware!
+single bank update
+srv_update_time
+storage/sd0/C/29/678.BIN
+storage/sd0/C/29/680.BIN
+storage/sd0/C/divoom_gif.bin
+storage/sd0/D/lunar.bin
+storage/sd1/C/divoomtest.bin
+storage/sd1/C/songattr.bin
+the update time is : %d, %d
+unregister_ll_update_handle
+update
+update and power off !
+update fail, cpu reset!!!
+update_app_flag
+update_path: %s
+update_time
+vm_update_param.ota_addr:0x%x   type:0x%x
+we will update : %d, %d
+we will update prog bin!
+we will update the file: %d

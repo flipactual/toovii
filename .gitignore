@@ -1,0 +1,6 @@
+# Never commit copyrighted Divoom firmware or its decrypted contents
+*.ufw
+*.UFW
+*.bin
+decrypted.bin
+*_unpack/

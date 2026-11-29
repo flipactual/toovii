@@ -1,0 +1,30 @@
+app-files:
+- files/app.bin
+base-offset: 0
+chip-key: 13462
+entry-point: 100663552
+format: jl-new-fw
+res-files:
+- files/tone
+- files/cfg_tool.bin
+- files/eq_cfg_hw.bin
+- files/1.bin
+- files/2.bin
+- files/3.bin
+- files/4.bin
+- files/5.bin
+- files/6.bin
+- files/7.bin
+- files/8.bin
+- files/9.bin
+- files/10.bin
+- files/11.bin
+- files/12.bin
+- files/13.bin
+- files/14.bin
+- files/15.bin
+- files/16.bin
+- files/p11_code.bin
+spl:
+  compressed: true
+  file: top/uboot.boot

@@ -1,0 +1,380 @@
+%s,spiflash error,line:%d!
+%s,spiflash ok!
+%s: disp time: %d
+%s: disp type: %d
+%s: it fail to start disp!
+%s: we will cancel the ancs disp!: %d
+%s:%d edge frame : %d
+%s:%d err frame type: %d
+%s:set screen light: %d
+(""rgb'
+/pLcD
+<Error>: [APP_DRC]drc->start_point %d, drc->spilt %d
+<Error>: [AUDIO_ENCODER]msbc frame enc error: %d
+<Error>: [SPI]invalid spi baudrate
+<Error>: [SPI]spi wait pnd timeout
+<Error>: [UI]SPI_PORT B not suppot QSPI.
+CAMPFIRE.gif
+Channel/Get5LcdInfoV2
+Channel/GetOnOffScreen
+Channel/GetRGBInfo
+Channel/OnOffScreen
+Channel/Set5LcdChannelType
+Channel/Set5LcdWholeClockId
+Channel/SetRGBInfo
+D:\work\divoom_tivoo2_jl\sdk\divoom\app\source\divoom_light\divoom_disp_alarm.c
+D:\work\divoom_tivoo2_jl\sdk\divoom\app\source\divoom_light\divoom_disp_download_file.c
+D:\work\divoom_tivoo2_jl\sdk\divoom\app\source\divoom_light\divoom_disp_event.c
+D:\work\divoom_tivoo2_jl\sdk\divoom\app\source\divoom_light\divoom_disp_game.c
+D:\work\divoom_tivoo2_jl\sdk\divoom\app\source\divoom_light\divoom_disp_noise.c
+D:\work\divoom_tivoo2_jl\sdk\divoom\app\source\divoom_light\divoom_disp_play_gif_file.c
+D:\work\divoom_tivoo2_jl\sdk\divoom\app\source\divoom_light\divoom_disp_popup_image_id.c
+D:\work\divoom_tivoo2_jl\sdk\divoom\app\source\divoom_light\divoom_disp_power_on.c
+D:\work\divoom_tivoo2_jl\sdk\divoom\app\source\divoom_light\divoom_disp_talk.c
+D:\work\divoom_tivoo2_jl\sdk\divoom\app\source\divoom_light\divoom_disp_test.c
+D:\work\divoom_tivoo2_jl\sdk\divoom\platform\source\components\divoom_screen_driver.c
+DBG_SPI0
+DBG_SPI1
+DBG_SPI2
+DIVING.gif
+Device/ExitSubscribeDisp
+Device/GetClockAppInfoForLCD
+Device/GetRGBInfo
+Device/PlayGif
+Device/PlayGifLCDs
+Device/SendExternDispData
+Device/SetScreenRotationAngle
+DivoomGifDigit%d
+DivoomGifFile%d
+DivoomGifSep
+DivoomLcdFontList
+Draw/GetHttpGifId
+Draw/ResetHttpGifId
+Draw/SendByLcdIndex
+Draw/SendHttpGif
+FROGS.gif
+Frame index is too large
+Frame requires too much memory for decoding
+GIFVER
+Gif Image does not have a colormap
+KHgIfE 
+Khgif
+LULLABY.gif
+LcdIndex
+LockScreenTime
+MEDITATE.gif
+MUSIC_BOX.gif
+PixelBee
+PixelLegend
+RAIN.gif
+RELAX.gif
+ROSA_CREEK.gif
+SEASHORE.gif
+SUMMER.gif
+ScreenProtection
+Sys/PlayTFGif
+Sys/SetPixelStyle
+THINK.gif
+THUNDER.gif
+UNDER_WATER.gif
+Unknown frame descriptor
+Unsupported frame parameter
+Voice/SetPixel
+WATER_DROP.gif
+[Debug]: [AUDIO_STREAM]frame_copy free:0x%x 
+[Debug]: [BT]bt_drop_frame_start %d
+[Debug]: [BT]bt_drop_frame_stop %d
+[Debug]: [CLOCK]---SPI CLK : %d
+[Info]: [AUDIO_DECODER]AAC frame info:
+[Info]: [UI]imd_pap_init
+[LE_TRANS]Passkey display: %06u.
+_clock_imd_config
+a2dp_drop_frame: %d
+check frame 
+disp net info: %s
+disp num: %d
+disp text info: %s
+disp_mode
+disp_mode: %d
+divoom will display battery!
+divoom will display charge battery!
+divoom_app_download_gif_add_data
+divoom_app_download_request_disp
+divoom_app_game_send_rgb_buf
+divoom_bullet_screen_menu_create_image_obj_with_message
+divoom_bullet_screen_menu_exit
+divoom_bullet_screen_menu_get_message_list
+divoom_bullet_screen_menu_init
+divoom_bullet_screen_menu_update_message
+divoom_device_get_clock_config_unpack_all_disp_item
+divoom_device_screen_ctrl_respone_unpack
+divoom_device_set_pixel_style_type_respone_unpack
+divoom_device_voice_get_pixel_respone_unpack
+divoom_disp_Play_net_image_exit
+divoom_disp_Play_net_image_init
+divoom_disp_alarm_init
+divoom_disp_alarm_send_rgb_buf
+divoom_disp_base_clock_close
+divoom_disp_base_clock_init
+divoom_disp_clock_close
+divoom_disp_clock_creat_eq_image
+divoom_disp_clock_eq_draw
+divoom_disp_clock_eq_param_init
+divoom_disp_clock_get_all_disp_item
+divoom_disp_clock_get_clock_disp_item
+divoom_disp_clock_get_edge_disp_item
+divoom_disp_clock_get_user_define_disp_item
+divoom_disp_clock_init
+divoom_disp_clock_send_local_image_info
+divoom_disp_clock_send_part_image_info
+divoom_disp_clock_update
+divoom_disp_ctrl_app_exit_mode
+divoom_disp_ctrl_app_free
+divoom_disp_ctrl_app_init
+divoom_disp_ctrl_app_set_mode
+divoom_disp_download_file_send_rgb_buf
+divoom_disp_edge_exit
+divoom_disp_edge_start
+divoom_disp_event_init
+divoom_disp_event_main: exit:%d, %d
+divoom_disp_event_send_disp_buf
+divoom_disp_event_update
+divoom_disp_fill_node_append_tail
+divoom_disp_fill_node_destorylist
+divoom_disp_fill_node_insert
+divoom_disp_fill_node_pop_head
+divoom_disp_game_ball_close
+divoom_disp_game_ball_init
+divoom_disp_game_blockhit_close
+divoom_disp_game_blockhit_init
+divoom_disp_game_car_close
+divoom_disp_game_car_init
+divoom_disp_game_close
+divoom_disp_game_flappy_bird_close
+divoom_disp_game_flappy_bird_init
+divoom_disp_game_frogger_close
+divoom_disp_game_frogger_init
+divoom_disp_game_galaxian_close
+divoom_disp_game_galaxian_init
+divoom_disp_game_gobang_close
+divoom_disp_game_gobang_init
+divoom_disp_game_init
+divoom_disp_game_init: it err at game type: %d
+divoom_disp_game_matchpic_close
+divoom_disp_game_matchpic_init
+divoom_disp_game_mode_create_game_over_notice
+divoom_disp_game_mode_destroy_game_over_notice
+divoom_disp_game_plane_close
+divoom_disp_game_plane_init
+divoom_disp_game_random_close
+divoom_disp_game_random_init
+divoom_disp_game_slot_machine_close
+divoom_disp_game_slot_machine_init
+divoom_disp_game_snake_close
+divoom_disp_game_snake_create
+divoom_disp_game_snake_createfood
+divoom_disp_game_snake_destory
+divoom_disp_game_snake_init
+divoom_disp_game_supperzzle_close
+divoom_disp_game_supperzzle_init
+divoom_disp_game_tank_close
+divoom_disp_game_tank_init
+divoom_disp_game_tetris_close
+divoom_disp_game_tetris_init
+divoom_disp_gif_close
+divoom_disp_gif_init
+divoom_disp_lcd_clock_exit
+divoom_disp_lcd_clock_init
+divoom_disp_play_160_image_close
+divoom_disp_play_160_image_init
+divoom_disp_play_gif_file_close
+divoom_disp_play_gif_file_init
+divoom_disp_popup_image_file_exit
+divoom_disp_popup_image_file_init
+divoom_disp_popup_image_id_init
+divoom_disp_popup_image_id_main: exit:%d, %d
+divoom_disp_popup_image_id_update
+divoom_disp_power_on_close
+divoom_disp_power_on_init
+divoom_disp_single_turn_dial_close
+divoom_disp_single_turn_dial_init
+divoom_disp_subscribe_close
+divoom_disp_subscribe_init
+divoom_disp_talk_close
+divoom_disp_talk_init
+divoom_disp_talk_send_disp_buf
+divoom_disp_time_manange_close
+divoom_disp_time_manange_init
+divoom_disp_user_define_close
+divoom_disp_user_define_init
+divoom_disp_voice_ctrl_main: we will control : %d, %d
+divoom_disp_voice_ctrl_main: we will control voice: %d, %d
+divoom_fm_menu_disp
+divoom_font_manage_load_lcd_font_node
+divoom_gif_ctrl_load_image
+divoom_gif_ctrl_save_image
+divoom_gif_font_create_font_cache
+divoom_gif_font_destroy_font_item
+divoom_gif_font_destroy_read_item
+divoom_gif_font_init
+divoom_gif_font_load_all_off_table
+divoom_gif_lib_exit
+divoom_gif_lib_init
+divoom_http_download_image_decode_scan_gif
+divoom_image_decode_check_Iframe
+divoom_image_with_text_disp_back_image_display
+divoom_image_with_text_disp_calendar_watch
+divoom_image_with_text_disp_del_text_frame
+divoom_image_with_text_disp_exit
+divoom_image_with_text_disp_free_line_buf
+divoom_image_with_text_disp_free_small_image
+divoom_image_with_text_disp_free_text_info
+divoom_image_with_text_disp_get_all_word_info
+divoom_image_with_text_disp_get_calendar_new_line_info
+divoom_image_with_text_disp_get_line_info
+divoom_image_with_text_disp_get_new_line_info
+divoom_image_with_text_disp_give_gif_buf_back
+divoom_image_with_text_disp_init
+divoom_image_with_text_disp_set_calendar_disp_buf
+divoom_image_with_text_disp_set_calendar_font_param
+divoom_image_with_text_disp_set_calendar_watch_frame_buf
+divoom_image_with_text_disp_set_font_image
+divoom_image_with_text_disp_set_frame_disp_buf
+divoom_image_with_text_disp_set_frame_image_pic
+divoom_image_with_text_disp_set_image_font_buf
+divoom_image_with_text_disp_set_image_font_param
+divoom_image_with_text_disp_set_line_buf
+divoom_image_with_text_disp_set_little_frame_buf
+divoom_image_with_text_disp_set_pic_font_buf
+divoom_image_with_text_disp_set_pic_font_frame_disp_buf
+divoom_image_with_text_disp_set_pic_font_param
+divoom_image_with_text_disp_set_small_pic
+divoom_image_with_text_disp_set_small_pic_full
+divoom_image_with_text_disp_set_str_screen
+divoom_image_with_text_disp_set_text_image
+divoom_image_with_text_disp_set_word_param
+divoom_image_with_text_disp_word_display
+divoom_image_with_text_disp_write_image_no_lock
+divoom_led_screen_queue_init
+divoom_led_screen_queue_push
+divoom_led_screen_queue_task_main
+divoom_light_app_music_disp_tmp_eq_item
+divoom_light_app_real_eq_gif_notice
+divoom_light_app_start_disp
+divoom_light_mixer_send_disp_buf
+divoom_light_music_send_large32_rgb_buf
+divoom_light_music_send_large64_rgb_buf
+divoom_light_music_send_rgb_buf
+divoom_light_musical_instruments_send_disp_buf
+divoom_local_frame_add_pic
+divoom_local_frame_ctrl_create_file_list
+divoom_local_frame_ctrl_load
+divoom_local_frame_del_pic
+divoom_local_frame_get_file_name
+divoom_local_frame_init
+divoom_lock_screen_menu_exit
+divoom_lock_screen_menu_init
+divoom_lock_screen_options_menu_exit
+divoom_lock_screen_options_menu_init
+divoom_lvgl_divoom_text_ctrl_update_disp_message
+divoom_main_disp_work_mode
+divoom_manage_image_format_gif_table
+divoom_os_com_disp_work_mode
+divoom_play_gif_com_add_image_handle
+divoom_play_gif_com_add_time_frame
+divoom_play_gif_com_create_gif_rgb_items
+divoom_play_gif_com_create_image_area
+divoom_play_gif_com_decode_rgb_buf
+divoom_play_gif_com_decode_zstd_rgb_buf
+divoom_play_gif_com_disp_callback
+divoom_play_gif_com_exit_image
+divoom_play_gif_com_format_gif_table
+divoom_play_gif_com_global_init
+divoom_play_gif_com_init
+divoom_play_gif_com_reset_all_source
+divoom_play_gif_com_send_font_info
+divoom_play_gif_com_send_part_image
+divoom_play_gif_com_set_frame_mode
+divoom_play_gif_com_set_lcd_get_image_data
+divoom_play_gif_com_set_screen_width
+divoom_play_gif_com_set_text
+divoom_play_gif_com_task_read
+divoom_play_gif_com_task_run
+divoom_product_test_check_spiflash
+divoom_screen_bright
+divoom_screen_clear
+divoom_screen_init
+divoom_screen_save_exit
+divoom_screen_save_exit: give up the version: %d
+divoom_screen_save_exit: handle
+divoom_screen_save_init
+divoom_screen_save_init: %d, %d, %d, %d
+divoom_screen_save_init: it fails to malloc!
+divoom_screen_save_write_flash: it is ok update  
+divoom_tomato_time_disp_notice_gif
+divoom_weather_net_temp_update_disp_type
+divoom_zstd_manage_decode_cache_rgb_buf
+dm_gifcom
+dm_lcd_queue
+err out iframe!: %d
+err out iframe!: %d, %d, %d
+esco_enc_open: %d,frame_len:%d
+file_head_frame buf not enough
+frameHeight
+frameWidth
+free pre same screen!
+gif err: %d
+gif err: %d, %d
+gif file handle is NULL!
+gif reset: %d, %d
+gif speed: %d
+gif_free
+gif_malloc
+imd_busy : %d
+imd_spi_write_cmd
+imd_write_cmd
+it fails to open gif file: %s
+it fails to open gif file: %s, err:%d
+it fails to open gif: %s
+kHjGiFHjl
+kgifh@
+lcd id %d is using and pass init!
+lcd id: %d, clock id: %d, %d, %d
+lcd_backlight
+lock_screen_options
+lock_screen_time
+new_frame_ptr:%x
+no disp items!: %d, %d
+no support screen:%d
+over screen %d, %d, %d
+pixel_style_clock_id
+power gif info: %d, %d
+save frame_used_num=%d
+sbc encode error, input/ouput frame size too short : 0x%x 0x%x
+send SPP_SECOND_SET_GIF_TYPE!: %d
+spi_port:%x
+storage/sd0/C/config/local_frame.cfg
+storage/sd0/C/divoom_gif.bin
+storage/sd0/D/power_on.gif
+storage/sd0/D/ui/lyric_bg1.gif
+storage/sd0/D/ui/lyric_bg10.gif
+storage/sd0/D/ui/lyric_bg11.gif
+storage/sd0/D/ui/lyric_bg12.gif
+storage/sd0/D/ui/lyric_bg13.gif
+storage/sd0/D/ui/lyric_bg14.gif
+storage/sd0/D/ui/lyric_bg15.gif
+storage/sd0/D/ui/lyric_bg2.gif
+storage/sd0/D/ui/lyric_bg3.gif
+storage/sd0/D/ui/lyric_bg4.gif
+storage/sd0/D/ui/lyric_bg5.gif
+storage/sd0/D/ui/lyric_bg6.gif
+storage/sd0/D/ui/lyric_bg7.gif
+storage/sd0/D/ui/lyric_bg8.gif
+storage/sd0/D/ui/lyric_bg9.gif
+test start text! first_lcd_id: %d
+the clock isn't exist!lcd: %d, clock: %d
+this clock(%d, %d) disp num!: %d, %d
+this is err: lcd id: %d, %d
+this is error with reading gif font!
+wait imd_busy timeout.
+we will scan gif!mode: %d

@@ -1,0 +1,38 @@
+# toovii
+
+Reverse-engineering notes for turning a **Divoom Tiivoo-2** (Jieli JL701N /
+AC701N / BR28 SoC) into a standalone SD-card video player.
+
+Owner project. Everything here is for interoperability / homebrew on hardware I
+own. No Divoom firmware binaries are redistributed in this repo — only findings,
+scripts, and string/metadata evidence that can be regenerated from a firmware
+image you obtain yourself.
+
+## Status
+
+- ✅ Official firmware `tiivoo.ufw` (v316086, SHA-1 `17e9fd61…b6c9c1`) obtained & verified.
+- ✅ **Firmware fully decrypted & unpacked.** Chip key recovered: `0x3496`.
+- ✅ SD-update path confirmed and characterized (CRC-gated, **not** signature-gated).
+- ⚠️ LCD controller model still unidentified (binary SPI init table, no clear-text name).
+
+See [`findings/01-firmware-decrypt.md`](findings/01-firmware-decrypt.md) for the detail.
+
+## Repo layout
+
+- `findings/` — written conclusions.
+- `tools/` — scripts to reproduce the decrypt (`crcmod.py` shim + `unpack.sh`).
+- `evidence/` — regenerated string dumps and metadata (no copyrighted binaries).
+
+## Reproduce the decrypt
+
+```sh
+# 1. Get the unpacker
+git clone https://github.com/kagaimiq/jl-misctools
+# 2. Drop in the pure-Python crcmod shim (crcmod won't build on bare ARM Macs/VMs)
+cp tools/crcmod.py jl-misctools/firmware/crcmod.py
+# 3. pip install pyyaml, then run from inside jl-misctools/firmware:
+python3 fwunpack_newfw.py /path/to/tiivoo.ufw --dirname /tmp/tiivoo_unpack
+```
+
+The unpacker auto-recovers the chip key from the firmware's embedded
+`isd_config.ini` — no dongle needed.
