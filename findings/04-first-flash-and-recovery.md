@@ -45,7 +45,7 @@ Flash back to stock soon after testing.
 
 **The TF card route does not work on stock.** Tested 2026-11-29: the card mounts, but neither our `.ufw` nor stock `tiivoo.ufw` (as `update.ufw`) triggers an update, at boot or on insert. Cause, traced in the power-on function (VA `0x602911a`, check at `0x6029148`): stock opens only `storage/sd0/C/update.ufw`, which is the **internal** SD-NAND (partition C), on every boot. The TF card is never scanned for updates.
 
-Possible dongle-free route (unconfirmed): if USB PC mode exposes the internal storage as a drive, copy `update.ufw` to its root and power-cycle. Otherwise only Divoom's app writes that path.
+USB checked too: the speaker enumerates as Jieli `0x4c4a:0x4e55` with mass storage, but LUN0 is the TF card and LUN1 is empty. The internal storage is not exposed, so only Divoom's app can write that path. **First flash is dongle-only.**
 
 So the first flash goes through the dongle. The build also outputs a raw image (`jl_isd.bin`, about 1 MB) for `jluboottool.py 'write 0 …'`. Check it against the backup before writing it.
 
