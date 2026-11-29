@@ -32,3 +32,15 @@ Bluetooth Classic SPP, RFCOMM channel 1 (channel 10 only echoes). Frames: `01 <l
 
 No flash backup is possible on this route. If the test build fails before it mounts the TF card, recovery
 needs the USB key (dongle or the Raspberry Pi method in findings/04).
+
+## Refusal of 316087 (2026-11-29)
+
+Flashing stock as 316087 got `00 02` then `00 01`, nothing written. In stock code only two paths answer 0x98 `00 02`:
+the version gate (`version > 316086`, compiled into the *installed* firmware, compare semantics checked against
+`uECC_vli_rshift1` in our ELF) and a failed `malloc(0x130)`. The trailing `00 01` is the parser reporting the
+handler's failure status, not a separate error. Battery, mode and the `bd 13 01 03 00` notice are not gates.
+
+`tiivoo-ota <MAC> version` tells these apart without writing: it announces sizes above 0x500000, which the
+device checks only after the gate and malloc, and refuses before opening the update file (`00 01`).
+316999 refused => out of memory; 316087 accepted => installed is 316086 and the earlier refusal was memory;
+otherwise it binary-searches the installed version.

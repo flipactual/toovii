@@ -11,6 +11,9 @@
 //
 // Usage:
 //   tiivoo-ota <MAC> probe                 sends 0x98 with version 316086 (must be refused); writes nothing
+//   tiivoo-ota <MAC> version               reads the installed version without writing: announces sizes over
+//                                          the 5 MB limit, so the device answers 00 01 (gate passed, too big)
+//                                          or 00 02 (version not newer) and never opens the update file
 //   tiivoo-ota <MAC> flash <file.ufw> <version> --yes
 import Foundation
 import IOBluetooth
@@ -85,7 +88,7 @@ if mode == "flash" {
     image = Array(d); version = v
     guard version > INSTALLED, version / 1000 == 316 else { log("version must be 316087..316999"); exit(65) }
     guard image.count > 0, image.count <= 0x500000 else { log("file size out of range"); exit(65) }
-} else if mode != "probe" { usage() }
+} else if mode != "probe" && mode != "version" { usage() }
 
 // ---- connect ----
 guard let dev = IOBluetoothDevice(addressString: a[1]) else { log("bad MAC"); exit(2) }
@@ -110,6 +113,32 @@ func send(_ f: [UInt8]) -> Bool {
         off += n
     }
     return true
+}
+
+// 0x98 with size > 0x500000: device checks version, mallocs, then refuses the size. Never opens the file.
+// Returns true if the version passed the gate (00 01), false if refused (00 02), nil if no reply.
+func gateTest(_ v: UInt32) -> Bool? {
+    rxQueue.removeAll()
+    let f = frame(0x98, [0x00] + le32(v) + le32(0x500001) + le32(0))
+    log("tx 0x98 v\(v) size 0x500001: \(hex(f))")
+    guard send(f), let r = waitFor([0x98], 10) else { return nil }
+    log("rx 0x98 \(hex(r.1))")
+    pump(1.0); rxQueue.removeAll()   // drain the parser's trailing 00 01
+    return r.1.count >= 2 && r.1[1] == 0x01
+}
+if mode == "version" {
+    guard let top = gateTest(316999) else { log("no reply; nothing written"); ch.close(); exit(5) }
+    if !top { log("RESULT: even 316999 refused with 00 02 -> device out of memory (busy?), not a version issue. Nothing written."); ch.close(); exit(8) }
+    guard let first = gateTest(316087) else { log("no reply; nothing written"); ch.close(); exit(5) }
+    if first { log("RESULT: 316087 passes the gate now -> installed is 316086; the earlier refusal was the device being busy (out of memory). Nothing written."); ch.close(); exit(0) }
+    var lo: UInt32 = 316087, hi: UInt32 = 316999   // lo refused, hi accepted
+    while hi - lo > 1 {
+        let mid = (lo + hi) / 2
+        guard let ok = gateTest(mid) else { log("no reply; nothing written"); ch.close(); exit(5) }
+        if ok { hi = mid } else { lo = mid }
+    }
+    log("RESULT: installed firmware version is \(lo) (newer than our stock file 316086). Nothing written.")
+    ch.close(); exit(0)
 }
 
 let size = UInt32(image.count)
