@@ -44,3 +44,14 @@ handler's failure status, not a separate error. Battery, mode and the `bd 13 01 
 device checks only after the gate and malloc, and refuses before opening the update file (`00 01`).
 316999 refused => out of memory; 316087 accepted => installed is 316086 and the earlier refusal was memory;
 otherwise it binary-searches the installed version.
+
+## Result and test build v3 (2026-11-29)
+
+Stock `tiivoo-stock.ufw` announced as 316999 was accepted and fully sent (8528 chunks, `0x99 00 01`).
+So 316087 had been refused by the version gate: the installed firmware was newer than 316086. Always announce 316999.
+
+Our build has no Divoom 0x98/0x99 receiver, so this route is gone once it's flashed. Test build v3 adds a second way back:
+Jieli's own BLE update (RCSP, `CONFIG_APP_BT_ENABLE` + `TCFG_USER_BLE_ENABLE 1`), usable with Jieli's OTA phone app.
+It keeps the TF-first order: `dev_status_event_filter` opens `update.ufw` on the card and starts the update,
+and only schedules `tiivoo2_test_card_once` when no file is found; board_init only adds the 15 s fallback.
+Unproven on hardware: SDK TF-card update and RCSP update. Dongle remains the last resort.
