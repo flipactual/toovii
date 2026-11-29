@@ -1,25 +1,30 @@
 diff --git a/sdk/apps/soundbox/board/br28/board_jl701n_demo/board_jl701n_demo.c b/sdk/apps/soundbox/board/br28/board_jl701n_demo/board_jl701n_demo.c
-index b5475b0..db470b1 100644
+index b5475b0..18522f6 100644
 --- a/sdk/apps/soundbox/board/br28/board_jl701n_demo/board_jl701n_demo.c
 +++ b/sdk/apps/soundbox/board/br28/board_jl701n_demo/board_jl701n_demo.c
-@@ -40,6 +40,8 @@
+@@ -40,6 +40,10 @@
  #include "debug.h"
  
  void board_power_init(void);
 +static void tiivoo2_power_on(void);
 +static void tiivoo2_lcd_test_card(void);
++static void tiivoo2_test_card_timeout(void *priv);
++void tiivoo2_sd_update_checked(void);
  
  /*各个状态下默认的闪灯方式和提示音设置，如果USER_CFG中设置了USE_CONFIG_STATUS_SETTING为1，则会从配置文件读取对应的配置来填充改结构体*/
  STATUS_CONFIG status_config = {
-@@ -1164,6 +1166,7 @@ void board_init()
+@@ -1164,6 +1168,10 @@ void board_init()
      alarm_init();
  #endif
  
-+    tiivoo2_lcd_test_card();
++    /* Tiivoo-2: never draw before the TF card has been checked for update.ufw.
++     * The draw is triggered from dev_status.c after dev_update_check("sd0"),
++     * or by this fallback timer (15 s) when no card is inserted. */
++    sys_timeout_add(NULL, tiivoo2_test_card_timeout, 15000);
  }
  
  /*进软关机之前默认将IO口都设置成高阻状态，需要保留原来状态的请修改该函数*/
-@@ -1292,6 +1295,8 @@ void board_power_init(void)
+@@ -1292,6 +1300,8 @@ void board_power_init(void)
  {
      log_info("Power init : %s", __FILE__);
  
@@ -28,7 +33,7 @@ index b5475b0..db470b1 100644
  #if (TCFG_EX_FLASH_POWER_IO != NO_CONFIG_PORT)
  	// ext flash power
      log_info("ex flash Power on \n");
-@@ -1331,4 +1336,163 @@ __attribute__((noinline)) u32 check_ram1_size(void)
+@@ -1331,4 +1341,187 @@ __attribute__((noinline)) u32 check_ram1_size(void)
      return &RAM1_SIZE;
  }
  
@@ -192,6 +197,30 @@ index b5475b0..db470b1 100644
 +}
 +
  #endif /* #ifdef CONFIG_BOARD_JL701N_DEMO */
++
++/* Draw once, and only after the TF card update check (or the no-card fallback). */
++static u8 t2_card_drawn;
++static void tiivoo2_test_card_once(void *priv)
++{
++    if (t2_card_drawn) {
++        return;
++    }
++    t2_card_drawn = 1;
++    tiivoo2_lcd_test_card();
++}
++
++static void tiivoo2_test_card_timeout(void *priv)
++{
++    tiivoo2_test_card_once(NULL);
++}
++
++/* Called from dev_status.c right after dev_update_check(): no update.ufw was found. */
++void tiivoo2_sd_update_checked(void)
++{
++    if (!t2_card_drawn) {
++        sys_timeout_add(NULL, tiivoo2_test_card_once, 500);
++    }
++}
 diff --git a/sdk/apps/soundbox/board/br28/board_jl701n_demo/board_jl701n_demo_cfg.h b/sdk/apps/soundbox/board/br28/board_jl701n_demo/board_jl701n_demo_cfg.h
 index a3906bd..f5b9b36 100644
 --- a/sdk/apps/soundbox/board/br28/board_jl701n_demo/board_jl701n_demo_cfg.h
@@ -323,6 +352,31 @@ index e376b9b..305dc04 100644
  
  //config whether erased this area when do a update,1-No Operation,0-Erase
  #define CONFIG_BTIF_OPT							1
+diff --git a/sdk/apps/soundbox/common/dev_status.c b/sdk/apps/soundbox/common/dev_status.c
+index 225b77d..d06a005 100644
+--- a/sdk/apps/soundbox/common/dev_status.c
++++ b/sdk/apps/soundbox/common/dev_status.c
+@@ -1,6 +1,7 @@
+ #include "common/dev_status.h"
+ #include "dev_manager.h"
+ #include "dev_update.h"
++#include "update/update.h"
+ #include "app_config.h"
+ #include "dev_multiplex_api.h"
+ #include "app_task.h"
+@@ -192,7 +193,11 @@ int dev_status_event_filter(struct sys_event *event)
+ #if (TCFG_DEV_UPDATE_IF_NOFILE_ENABLE == 0)
+                 if (app_check_curr_task(APP_PC_TASK) == false) {
+                     ///检查设备升级
+-                    dev_update_check(add);
++                    extern void tiivoo2_sd_update_checked(void);
++                    if (dev_update_check(add) != UPDATA_READY) {
++                        /* no update.ufw on the card: safe to draw the test card */
++                        tiivoo2_sd_update_checked();
++                    }
+                 }
+ #endif/*TCFG_DEV_UPDATE_IF_NOFILE_ENABLE*/
+             } else {
 diff --git a/sdk/cpu/br28/tools/isd_config_rule.c b/sdk/cpu/br28/tools/isd_config_rule.c
 index 6a7e863..17e5e61 100644
 --- a/sdk/cpu/br28/tools/isd_config_rule.c
