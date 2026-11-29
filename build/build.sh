@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Build the AC701N/BR28 soundbox SDK (stock board_jl701n_demo) into update.ufw.
+# Needs /opt/jieli set up (see setup-arm64-vm.sh; on x86-64 Linux just unpack the tarballs).
+# Usage: build.sh [sdk checkout dir]   (default ~/jl/ac701n_soundbox)
+set -euo pipefail
+HERE=$(cd "$(dirname "$0")" && pwd)
+SRC=${1:-$HOME/jl/ac701n_soundbox}
+REV=f8eeea1ebecacb84d20f04515773528ad5616c1a   # 2026-03-02; mirror of gitcode.com/yunthinker/AC701N_Soundbox_SDK
+if [ ! -d "$SRC/.git" ]; then
+  git clone https://github.com/UWINGS-KUNYI/ac701n_soundbox "$SRC"
+  git -C "$SRC" checkout -q "$REV"
+fi
+[ -f /etc/profile.d/jieli-qemu.sh ] && . /etc/profile.d/jieli-qemu.sh
+cd "$SRC/sdk"
+ulimit -n 8192
+# The SDK's Linux post-build (download.sh) calls Jieli-internal tools and always fails;
+# build only the ELF here and package with our own script.
+make -j"$(nproc)" pre_build && make -j"$(nproc)" cpu/br28/tools/sdk.elf
+# Tiivoo-2 chip key 0x3496 (made with jl-misctools keyfile/keyfgen.py); JL_KEY overrides
+JL_KEY=${JL_KEY:-$HERE/tiivoo-3496.key} "$HERE/jl-postbuild.sh" "$SRC/sdk"
