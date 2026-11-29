@@ -4,12 +4,14 @@
 # host-client) that aren't public; this does the same as download.sh + the Windows
 # download/soundbox/download.bat, using Jieli's public Linux post-build tools.
 # Usage: jl-postbuild.sh <sdk dir>   (after `make` has produced cpu/br28/tools/sdk.elf)
+# JL_KEY=<file.key> picks the chip-key file (default: the SDK's dev key AC69XX.key, chip key 0xB50F).
 set -euo pipefail
 export LC_ALL=C.UTF-8
 SDK=$(cd "${1:?usage: $0 <sdk dir>}" && pwd)
 TC=${JL_TOOLCHAIN:-/opt/jieli}
 BIN=$TC/pi32v2/bin
 PB=${JL_POSTBUILD:-$TC/post-build}
+KEY=${JL_KEY:+$(cd "$(dirname "$JL_KEY")" && pwd)/$(basename "$JL_KEY")}
 cd "$SDK/cpu/br28/tools"
 
 # 1. sdk.elf -> app.bin (same sections, same order as download.sh)
@@ -30,7 +32,7 @@ cd download/soundbox
 cp ../../script.ver ../../tone.cfg ../../p11_code.bin ../../br28loader.bin ../../ota.bin .
 "$PB/isd_download" ../../isd_config.ini -tonorflash -dev br28 -boot 0x120000 -div8 -wait 300 \
   -uboot ../../uboot.boot -app ../../app.bin -res tone.cfg ../../cfg_tool.bin ../../eq_cfg_hw.bin p11_code.bin \
-  -uboot_compress -key AC69XX.key || true   # exits non-zero with "Device Offline" (no USB dongle); the .fw is already written
+  -uboot_compress -key "${KEY:-AC69XX.key}" || true   # exits non-zero with "Device Offline" (no USB dongle); the .fw is already written
 test -s jl_isd.fw
 # (download.bat also adds ../../ota.bin here; isd_download 4.2.81 already embeds it, and re-adding
 #  makes the .ufw differ from the Windows-built one shipped in the SDK, so skip it)

@@ -63,11 +63,12 @@ build/build.sh            # clones the SDK to ~/jl/ac701n_soundbox if missing
 
 ## Not done / next
 
-- **Chip key.** The demo build encrypts with the SDK's dev key file
-  (`download/soundbox/AC69XX.key` → chip key **0xB50F**, read back by the
-  unpacker). The Tiivoo-2 needs **0x3496**. jl-misctools has
-  `keyfile/keyfgen.py` to make a `.key` for any chip key; swap it in for
-  `AC69XX.key` before anything goes near the device.
+- **Chip key — done.** The SDK's dev key file (`AC69XX.key`) gives chip key
+  0xB50F. `build/tiivoo-3496.key` (made with jl-misctools `keyfile/keyfgen.py`,
+  parsed back as `0x3496`) is now the default in `build/build.sh`
+  (`JL_KEY=` overrides). Rebuilt `update.ufw` unpacks with **chip-key 13462 =
+  0x3496**, matching the Tiivoo-2's stock firmware; sha256 `b87a1d97…9c0e`
+  (cloud build; the image embeds build-time data, so hashes vary per build).
 - Not flashed. Next gate is still finding 01's #3: confirm a hand-built
   CRC-valid `.ufw` is accepted from SD.
 - Not byte-compared with a Windows build.
