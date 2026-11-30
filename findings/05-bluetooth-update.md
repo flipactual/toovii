@@ -1,5 +1,9 @@
 # 05 — Updating over Bluetooth (no dongle)
 
+> **Warning (2026-11-29): v5 flashed over Bluetooth bricked the speaker** (no screen, Bluetooth or USB; TF-card
+> recovery did not work). Do not flash any test build this way. Wait for the USB dongle, dump the full flash
+> first (findings/04 Step 1), and only flash builds that have a tested way back.
+
 Stock v316086 accepts a firmware file over Bluetooth with the same app-update protocol Divoom uses on
 other devices (compare the Ditoo Pro flasher in mert4x4/ditoo-pro-custom-firmware). Transport is
 Bluetooth Classic SPP, RFCOMM channel 1 (channel 10 only echoes). Frames: `01 <len u16> <op> <args> <sum u16> 02`.
@@ -73,3 +77,5 @@ Comparing the .ufw entries against stock showed why our files were wrong:
 - Dropped the authrun token entry (stock has none). Still different: our image also carries `flash2.bin`.
 
 v5 = v2 features (TF check before drawing) + the three fixes above. Header, uboot.boot and isd_config.ini match stock.
+
+**Result: v5 bricked the speaker** (see warning at top). Recovery is now dongle-only.
