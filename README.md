@@ -13,7 +13,8 @@ image you obtain yourself.
 - ✅ Official firmware `tiivoo.ufw` (v316086, SHA-1 `17e9fd61…b6c9c1`) obtained & verified.
 - ✅ **Firmware fully decrypted & unpacked.** Chip key recovered: `0x3496`.
 - ✅ SD-update path confirmed and characterized (CRC-gated, **not** signature-gated).
-- ⚠️ LCD controller model still unidentified (binary SPI init table, no clear-text name).
+- ✅ Hardware map: ST7735S-family LCD, 160x128, SPI1 on PA07/PA08 ([03](findings/03-hardware-map.md)).
+- ⚠️ Test build v5 flashed over Bluetooth **bricked the speaker** (2026-11-29). Dongle restore pending; never flash without a full flash backup ([04](findings/04-first-flash-and-recovery.md), [05](findings/05-bluetooth-update.md)).
 
 See [`findings/01-firmware-decrypt.md`](findings/01-firmware-decrypt.md) for the detail.
 

@@ -1,0 +1,441 @@
+diff --git a/sdk/apps/soundbox/board/br28/board_jl701n_demo/board_jl701n_demo.c b/sdk/apps/soundbox/board/br28/board_jl701n_demo/board_jl701n_demo.c
+index b5475b0..18522f6 100644
+--- a/sdk/apps/soundbox/board/br28/board_jl701n_demo/board_jl701n_demo.c
++++ b/sdk/apps/soundbox/board/br28/board_jl701n_demo/board_jl701n_demo.c
+@@ -40,6 +40,10 @@
+ #include "debug.h"
+ 
+ void board_power_init(void);
++static void tiivoo2_power_on(void);
++static void tiivoo2_lcd_test_card(void);
++static void tiivoo2_test_card_timeout(void *priv);
++void tiivoo2_sd_update_checked(void);
+ 
+ /*各个状态下默认的闪灯方式和提示音设置，如果USER_CFG中设置了USE_CONFIG_STATUS_SETTING为1，则会从配置文件读取对应的配置来填充改结构体*/
+ STATUS_CONFIG status_config = {
+@@ -1164,6 +1168,10 @@ void board_init()
+     alarm_init();
+ #endif
+ 
++    /* Tiivoo-2: never draw before the TF card has been checked for update.ufw.
++     * The draw is triggered from dev_status.c after dev_update_check("sd0"),
++     * or by this fallback timer (15 s) when no card is inserted. */
++    sys_timeout_add(NULL, tiivoo2_test_card_timeout, 15000);
+ }
+ 
+ /*进软关机之前默认将IO口都设置成高阻状态，需要保留原来状态的请修改该函数*/
+@@ -1292,6 +1300,8 @@ void board_power_init(void)
+ {
+     log_info("Power init : %s", __FILE__);
+ 
++    tiivoo2_power_on();
++
+ #if (TCFG_EX_FLASH_POWER_IO != NO_CONFIG_PORT)
+ 	// ext flash power
+     log_info("ex flash Power on \n");
+@@ -1331,4 +1341,187 @@ __attribute__((noinline)) u32 check_ram1_size(void)
+     return &RAM1_SIZE;
+ }
+ 
++
++
++/*
++ * ---------------------------------------------------------------------------
++ * Tiivoo-2 (Divoom, JL701N) board bring-up: stock power GPIOs + LCD test card.
++ * Pins, levels and the LCD init table were read out of Divoom's own firmware
++ * (v316086); see findings/03-hardware-map.md in github.com/flipactual/toovii.
++ * ---------------------------------------------------------------------------
++ */
++#include "asm/spi.h"
++#include "asm/timer.h"
++
++#define T2_LCD_CS        IO_PORTA_04  /* active low */
++#define T2_LCD_RST       IO_PORTA_05  /* active low */
++#define T2_LCD_DC        IO_PORTA_06  /* 0 = command, 1 = data */
++#define T2_BL_PWM        IO_PORTA_03  /* backlight (MCPWM ch0 in stock fw); plain high = full on */
++#define T2_BL_EN         IO_PORTG_01  /* backlight/LCD enable, high = on */
++#define T2_RAIL_N        IO_PORTG_02  /* active-low power switch: drive low = on, float = off */
++#define T2_LCD_W         160          /* landscape after MADCTL 0x60 (panel is 128x160 native) */
++#define T2_LCD_H         128
++
++/* delay_2ms() is what the SDK's own LCD drivers use for init delays */
++#define t2_delay_ms(ms)  delay_2ms(((ms) + 1) / 2)
++
++/* Same order and levels as the stock firmware's early board init + power-on. */
++static void tiivoo2_power_on(void)
++{
++    gpio_direction_output(IO_PORTG_04, 0);
++    gpio_direction_output(T2_BL_EN, 0);
++    gpio_direction_output(IO_PORTC_00, 1);
++    gpio_set_pull_up(T2_RAIL_N, 0);
++    gpio_set_pull_down(T2_RAIL_N, 0);
++    gpio_direction_output(T2_RAIL_N, 0);
++    /* SD_LATCH_IO holds PC06/PC08 low during updates; stock drives them low (high-drive) when on */
++    gpio_direction_output(IO_PORTC_06, 0);
++    gpio_direction_output(IO_PORTC_08, 0);
++    t2_delay_ms(30);
++    gpio_direction_output(IO_PORTG_05, 0);
++    gpio_direction_output(IO_PORTG_00, 1);  /* stock sets this at init and at power-off (amp mute/off) */
++}
++
++/* Stock init table, byte for byte: nargs, cmd, args...  (0xFF, ms) = delay. */
++#define TL_DELAY(ms) 0xFF, (ms)
++static const u8 tiivoo2_lcd_init_tab[] = {
++    TL_DELAY(100),
++    0, 0x11,
++    TL_DELAY(200),
++    1, 0xF0, 0x11,
++    0, 0xFC,
++    1, 0xD6, 0xCB,
++    3, 0xB1, 0x05, 0x3C, 0x3C,
++    3, 0xB2, 0x05, 0x3C, 0x3C,
++    6, 0xB3, 0x05, 0x3C, 0x3C, 0x05, 0x3C, 0x3C,
++    2, 0xB4, 0x03, 0x02,
++    3, 0xC0, 0xA5, 0x08, 0x84,
++    1, 0xC1, 0xC9,
++    2, 0xC2, 0x0D, 0x00,
++    2, 0xC3, 0x8D, 0x2A,
++    2, 0xC4, 0x8D, 0xEE,
++    1, 0xC5, 0x1A,
++    16, 0xE0, 0x04, 0x30, 0x00, 0x00, 0x09, 0x05, 0x02, 0x0A, 0x0C, 0x0E, 0x10, 0x31, 0x00, 0x01, 0x08, 0x35,
++    16, 0xE1, 0x07, 0x33, 0x0C, 0x0A, 0x14, 0x11, 0x0D, 0x15, 0x18, 0x1A, 0x1C, 0x33, 0x00, 0x06, 0x09, 0x35,
++    4, 0x2A, 0x00, 0x00, 0x00, 0x7F,
++    4, 0x2B, 0x00, 0x00, 0x00, 0x9F,
++    1, 0x35, 0x00,
++    1, 0x3A, 0x05,
++    1, 0x36, 0x60,
++    0, 0x29,
++    0, 0x2C,
++};
++
++static u8 t2_line[T2_LCD_W * 2] ALIGNED(4);
++
++static void t2_lcd_cmd(u8 cmd, const u8 *arg, u8 n)
++{
++    gpio_write(T2_LCD_DC, 0);
++    spi_send_byte(SPI1, cmd);
++    gpio_write(T2_LCD_DC, 1);
++    for (u8 i = 0; i < n; i++) {
++        spi_send_byte(SPI1, arg[i]);
++    }
++}
++
++static void t2_lcd_window(u8 x0, u8 x1, u8 y0, u8 y1)
++{
++    u8 c[4] = {0, x0, 0, x1};
++    u8 r[4] = {0, y0, 0, y1};
++    t2_lcd_cmd(0x2A, c, 4);
++    t2_lcd_cmd(0x2B, r, 4);
++    t2_lcd_cmd(0x2C, NULL, 0);
++}
++
++/* RGB565, sent high byte first (what ST7735 expects with COLMOD 0x05). */
++static u16 t2_pixel(int x, int y)
++{
++    static const u16 bars[8] = {
++        0xFFFF, 0xFFE0, 0x07FF, 0x07E0, 0xF81F, 0xF800, 0x001F, 0x0000,  /* W Y C G M R B K */
++    };
++    if (x < 12 && y < 12) {
++        return 0xF800;                       /* red square: top-left */
++    }
++    if (x >= T2_LCD_W - 12 && y < 12) {
++        return 0x07E0;                       /* green square: top-right */
++    }
++    if (x < 12 && y >= T2_LCD_H - 12) {
++        return 0x001F;                       /* blue square: bottom-left */
++    }
++    if (x == 0 || y == 0 || x == T2_LCD_W - 1 || y == T2_LCD_H - 1) {
++        return 0xFFFF;                       /* 1-px white frame: shows offsets/clipping */
++    }
++    if (y >= T2_LCD_H - 24) {                /* grey ramp, 32 steps */
++        u16 g = (x * 32) / T2_LCD_W;
++        return (g << 11) | ((g * 2) << 5) | g;
++    }
++    return bars[(x * 8) / T2_LCD_W];
++}
++
++static void tiivoo2_lcd_test_card(void)
++{
++    gpio_direction_output(T2_LCD_CS, 1);
++    gpio_direction_output(T2_LCD_DC, 0);
++    gpio_direction_output(T2_LCD_RST, 1);
++
++    spi_open(SPI1);                      /* PA07 = SCK, PA08 = MOSI (spi1_p_data) */
++    spi_set_baud(SPI1, 12000000L);       /* stock runs 24 MHz; half that to be safe */
++
++    gpio_write(T2_LCD_RST, 0);           /* hardware reset, as stock: high, low, 50 ms, high */
++    t2_delay_ms(50);
++    gpio_write(T2_LCD_RST, 1);
++    t2_delay_ms(120);
++
++    gpio_write(T2_LCD_CS, 0);
++    const u8 *p = tiivoo2_lcd_init_tab;
++    while (p < tiivoo2_lcd_init_tab + sizeof(tiivoo2_lcd_init_tab)) {
++        if (p[0] == 0xFF) {
++            t2_delay_ms(p[1]);
++            p += 2;
++            continue;
++        }
++        t2_lcd_cmd(p[1], &p[2], p[0]);
++        p += 2 + p[0];
++    }
++
++    t2_lcd_window(0, T2_LCD_W - 1, 0, T2_LCD_H - 1);
++    gpio_write(T2_LCD_DC, 1);
++    for (int y = 0; y < T2_LCD_H; y++) {
++        for (int x = 0; x < T2_LCD_W; x++) {
++            u16 c = t2_pixel(x, y);
++            t2_line[2 * x] = c >> 8;
++            t2_line[2 * x + 1] = c & 0xFF;
++        }
++        spi_dma_send(SPI1, t2_line, sizeof(t2_line));
++    }
++    gpio_write(T2_LCD_CS, 1);
++
++    gpio_direction_output(T2_BL_PWM, 1);  /* backlight on last, so no garbage is shown */
++    gpio_direction_output(T2_BL_EN, 1);
++}
++
+ #endif /* #ifdef CONFIG_BOARD_JL701N_DEMO */
++
++/* Draw once, and only after the TF card update check (or the no-card fallback). */
++static u8 t2_card_drawn;
++static void tiivoo2_test_card_once(void *priv)
++{
++    if (t2_card_drawn) {
++        return;
++    }
++    t2_card_drawn = 1;
++    tiivoo2_lcd_test_card();
++}
++
++static void tiivoo2_test_card_timeout(void *priv)
++{
++    tiivoo2_test_card_once(NULL);
++}
++
++/* Called from dev_status.c right after dev_update_check(): no update.ufw was found. */
++void tiivoo2_sd_update_checked(void)
++{
++    if (!t2_card_drawn) {
++        sys_timeout_add(NULL, tiivoo2_test_card_once, 500);
++    }
++}
+diff --git a/sdk/apps/soundbox/board/br28/board_jl701n_demo/board_jl701n_demo_cfg.h b/sdk/apps/soundbox/board/br28/board_jl701n_demo/board_jl701n_demo_cfg.h
+index a3906bd..f5b9b36 100644
+--- a/sdk/apps/soundbox/board/br28/board_jl701n_demo/board_jl701n_demo_cfg.h
++++ b/sdk/apps/soundbox/board/br28/board_jl701n_demo/board_jl701n_demo_cfg.h
+@@ -37,9 +37,9 @@
+ //*********************************************************************************//
+ //                                 UART配置                                        //
+ //*********************************************************************************//
+-#define TCFG_UART0_ENABLE					ENABLE_THIS_MOUDLE                     //串口打印模块使能
++#define TCFG_UART0_ENABLE					DISABLE_THIS_MOUDLE /* Tiivoo-2: no debug UART (PC03 is the internal SD-NAND clock) */                     //串口打印模块使能
+ #define TCFG_UART0_RX_PORT					NO_CONFIG_PORT                         //串口接收脚配置（用于打印可以选择NO_CONFIG_PORT）
+-#define TCFG_UART0_TX_PORT  				IO_PORTC_03                            //串口发送脚配置
++#define TCFG_UART0_TX_PORT  				IO_PORTA_02 /* Tiivoo-2 stock UTTX pin */                            //串口发送脚配置
+ #define TCFG_UART0_BAUDRATE  				1000000                                //串口波特率配置
+ 
+ //*********************************************************************************//
+@@ -113,8 +113,9 @@
+ 
+ #define TCFG_EX_FLASH_EN                    DISABLE_THIS_MOUDLE
+ // 使能UI
+-#define TCFG_EX_FLASH_POWER_IO				IO_PORTC_08 // 外置flash电源脚
+-#define CONFIG_EX_FLASH_POWER_IO			PC08 // NULL // 外置flash电源脚。不接IO时填NULL或者屏蔽掉该宏定义
++/* Tiivoo-2: PC08 is an active-LOW power switch (stock fw drives it low); never drive it high */
++#define TCFG_EX_FLASH_POWER_IO				NO_CONFIG_PORT // 外置flash电源脚
++// #define CONFIG_EX_FLASH_POWER_IO			PC08 // NULL // 外置flash电源脚。不接IO时填NULL或者屏蔽掉该宏定义
+ // 不使能UI
+ // #define TCFG_EX_FLASH_POWER_IO				NO_CONFIG_PORT//IO_PORTC_08 // 外置flash电源脚
+ // #define CONFIG_EX_FLASH_POWER_IO		    NULL//	PC08 // NULL // 外置flash电源脚。不接IO时填NULL或者屏蔽掉该宏定义
+@@ -129,9 +130,9 @@
+ #define TCFG_SD0_DET_IO                     IO_PORTB_03     //当检测方式为IO检测可用
+ #define TCFG_SD0_DET_IO_LEVEL               0               //当检测方式为IO检测可用,0：低电平检测到卡。 1：高电平(外部电源)检测到卡。 2：高电平(SD卡电源)检测到卡。
+ #define TCFG_SD0_CLK						(3000000 * 4L)  //SD卡时钟频率设置
+-#define TCFG_SD0_PORT_CMD					IO_PORTG_01//IO_PORTC_04
+-#define TCFG_SD0_PORT_CLK					IO_PORTG_02//IO_PORTC_05
+-#define TCFG_SD0_PORT_DA0					IO_PORTG_00//IO_PORTC_03
++#define TCFG_SD0_PORT_CMD					IO_PORTA_09 /* Tiivoo-2 TF card */
++#define TCFG_SD0_PORT_CLK					IO_PORTA_10 /* Tiivoo-2 TF card */
++#define TCFG_SD0_PORT_DA0					IO_PORTA_11 /* Tiivoo-2 TF card */
+ #define TCFG_SD0_PORT_DA1					NO_CONFIG_PORT  //当选择4线模式时要用
+ #define TCFG_SD0_PORT_DA2					NO_CONFIG_PORT
+ #define TCFG_SD0_PORT_DA3					NO_CONFIG_PORT
+@@ -201,14 +202,14 @@
+ //                                 adkey 配置                                      //
+ //*********************************************************************************//
+ #define TCFG_ADKEY_ENABLE                   ENABLE_THIS_MOUDLE  //是否使能AD按键
+-#define TCFG_ADKEY_PORT                     IO_PORTB_01         //AD按键端口(需要注意选择的IO口是否支持AD功能)
++#define TCFG_ADKEY_PORT                     IO_PORTB_09 /* Tiivoo-2 */         //AD按键端口(需要注意选择的IO口是否支持AD功能)
+ /*AD通道选择，需要和AD按键的端口相对应:
+     AD_CH_PA1    AD_CH_PA3    AD_CH_PA4    AD_CH_PA5
+     AD_CH_PA9    AD_CH_PA1    AD_CH_PB1    AD_CH_PB4
+     AD_CH_PB6    AD_CH_PB7    AD_CH_DP     AD_CH_DM
+     AD_CH_PB2
+ */
+-#define TCFG_ADKEY_AD_CHANNEL               AD_CH_PB1
++#define TCFG_ADKEY_AD_CHANNEL               AD_CH_PB9 /* Tiivoo-2 */
+ #define TCFG_ADKEY_EXTERN_UP_ENABLE         ENABLE_THIS_MOUDLE //是否使用外部上拉
+ 
+ #if TCFG_ADKEY_EXTERN_UP_ENABLE
+@@ -230,16 +231,16 @@
+ #define TCFG_ADKEY_AD9      (0x3ffL * 2200 / (2200 + R_UP))     //220k
+ #define TCFG_ADKEY_VDDIO    (0x3ffL)
+ 
+-#define TCFG_ADKEY_VOLTAGE0 ((TCFG_ADKEY_AD0 + TCFG_ADKEY_AD1) / 2)
+-#define TCFG_ADKEY_VOLTAGE1 ((TCFG_ADKEY_AD1 + TCFG_ADKEY_AD2) / 2)
+-#define TCFG_ADKEY_VOLTAGE2 ((TCFG_ADKEY_AD2 + TCFG_ADKEY_AD3) / 2)
+-#define TCFG_ADKEY_VOLTAGE3 ((TCFG_ADKEY_AD3 + TCFG_ADKEY_AD4) / 2)
+-#define TCFG_ADKEY_VOLTAGE4 ((TCFG_ADKEY_AD4 + TCFG_ADKEY_AD5) / 2)
+-#define TCFG_ADKEY_VOLTAGE5 ((TCFG_ADKEY_AD5 + TCFG_ADKEY_AD6) / 2)
+-#define TCFG_ADKEY_VOLTAGE6 ((TCFG_ADKEY_AD6 + TCFG_ADKEY_AD7) / 2)
+-#define TCFG_ADKEY_VOLTAGE7 ((TCFG_ADKEY_AD7 + TCFG_ADKEY_AD8) / 2)
+-#define TCFG_ADKEY_VOLTAGE8 ((TCFG_ADKEY_AD8 + TCFG_ADKEY_AD9) / 2)
+-#define TCFG_ADKEY_VOLTAGE9 ((TCFG_ADKEY_AD9 + TCFG_ADKEY_VDDIO) / 2)
++#define TCFG_ADKEY_VOLTAGE0 53 /* Tiivoo-2 stock threshold */
++#define TCFG_ADKEY_VOLTAGE1 176 /* Tiivoo-2 stock threshold */
++#define TCFG_ADKEY_VOLTAGE2 309 /* Tiivoo-2 stock threshold */
++#define TCFG_ADKEY_VOLTAGE3 433 /* Tiivoo-2 stock threshold */
++#define TCFG_ADKEY_VOLTAGE4 556 /* Tiivoo-2 stock threshold */
++#define TCFG_ADKEY_VOLTAGE5 682 /* Tiivoo-2 stock threshold */
++#define TCFG_ADKEY_VOLTAGE6 755 /* Tiivoo-2 stock threshold */
++#define TCFG_ADKEY_VOLTAGE7 773 /* Tiivoo-2 stock threshold */
++#define TCFG_ADKEY_VOLTAGE8 782 /* Tiivoo-2 stock threshold */
++#define TCFG_ADKEY_VOLTAGE9 904 /* Tiivoo-2 stock threshold */
+ 
+ #define TCFG_ADKEY_VALUE0                   0
+ #define TCFG_ADKEY_VALUE1                   1
+@@ -433,9 +434,9 @@ DAC硬件上的连接方式,可选的配置：
+ //使用内部mic_ldo供电(有上拉电阻可配)
+ #if (TCFG_AUDIO_MIC_PWR_CTL & MIC_PWR_FROM_MIC_BIAS)
+ #define TCFG_AUDIO_MIC0_BIAS_EN             ENABLE_THIS_MOUDLE/*Port:PA2*/
+-#define TCFG_AUDIO_MIC1_BIAS_EN             ENABLE_THIS_MOUDLE/*Port:PA4*/
+-#define TCFG_AUDIO_MIC2_BIAS_EN             ENABLE_THIS_MOUDLE/*Port:PG7*/
+-#define TCFG_AUDIO_MIC3_BIAS_EN             ENABLE_THIS_MOUDLE/*Port:PG5*/
++#define TCFG_AUDIO_MIC1_BIAS_EN             DISABLE_THIS_MOUDLE /* Tiivoo-2: pin in use *//*Port:PA4*/
++#define TCFG_AUDIO_MIC2_BIAS_EN             DISABLE_THIS_MOUDLE /* Tiivoo-2: pin in use *//*Port:PG7*/
++#define TCFG_AUDIO_MIC3_BIAS_EN             DISABLE_THIS_MOUDLE /* Tiivoo-2: pin in use *//*Port:PG5*/
+ #endif/*MIC_PWR_FROM_MIC_BIAS*/
+ 
+ //使用内部mic_ldo供电(Port:PA0)
+diff --git a/sdk/apps/soundbox/board/br28/board_jl701n_demo/board_jl701n_demo_global_build_cfg.h b/sdk/apps/soundbox/board/br28/board_jl701n_demo/board_jl701n_demo_global_build_cfg.h
+index e376b9b..305dc04 100644
+--- a/sdk/apps/soundbox/board/br28/board_jl701n_demo/board_jl701n_demo_global_build_cfg.h
++++ b/sdk/apps/soundbox/board/br28/board_jl701n_demo/board_jl701n_demo_global_build_cfg.h
+@@ -32,7 +32,7 @@
+ #define CONFIG_EXTERN_FLASH_SIZE                FLASH_SIZE_16M    //配置外挂FLASH大小
+ #define CONFIG_EXTERN_USER_VM_FLASH_SIZE        (128*1024)
+ 
+-#define CONFIG_SPI_DATA_WIDTH                   4                //data_width[0 1 2 3 4] 3的时候uboot自动识别2或者4线
++#define CONFIG_SPI_DATA_WIDTH                   2 /* Tiivoo-2 stock: SPI = 2_3_0_0 */               //data_width[0 1 2 3 4] 3的时候uboot自动识别2或者4线
+ #define CONFIG_SPI_CLK_DIV                      3                //clk [0-255]
+ #define CONFIG_SPI_MODE                         0
+ #define CONFIG_SPI_PORT                         0
+@@ -72,8 +72,8 @@
+ #define CONFIG_UART_UPDATE_PIN                  PB05
+ 
+ //isd_download loader/uboot/update_loader debug io config
+-//#define CONFIG_UBOOT_DEBUG_PIN                  PA05
+-//#define CONFIG_UBOOT_DEBUG_BAUD_RATE            1000000
++#define CONFIG_UBOOT_DEBUG_PIN                  PA02 /* Tiivoo-2 stock UTTX (default PA04 is the LCD CS) */
++#define CONFIG_UBOOT_DEBUG_BAUD_RATE            1000000
+ 
+ //config long-press reset io pin,time,trigger level
+ #if CONFIG_LP_TOUCH_KEY_EN
+@@ -102,7 +102,7 @@
+ //with single-bank mode,actual vm size should larger this VM_LEAST_SIZE,and dual bank mode,actual vm size equals this;
+ #define CONFIG_VM_LEAST_SIZE                    32K
+ //config whether erased this area when do a update,1-No Operation,0-Erase
+-#define CONFIG_VM_OPT							1
++#define CONFIG_VM_OPT							0 /* Tiivoo-2: erase VM on update; it overlaps old stock code */
+ 
+ //config whether erased this area when do a update,1-No Operation,0-Erase
+ #define CONFIG_BTIF_OPT							1
+diff --git a/sdk/apps/soundbox/common/dev_status.c b/sdk/apps/soundbox/common/dev_status.c
+index 225b77d..d06a005 100644
+--- a/sdk/apps/soundbox/common/dev_status.c
++++ b/sdk/apps/soundbox/common/dev_status.c
+@@ -1,6 +1,7 @@
+ #include "common/dev_status.h"
+ #include "dev_manager.h"
+ #include "dev_update.h"
++#include "update/update.h"
+ #include "app_config.h"
+ #include "dev_multiplex_api.h"
+ #include "app_task.h"
+@@ -192,7 +193,11 @@ int dev_status_event_filter(struct sys_event *event)
+ #if (TCFG_DEV_UPDATE_IF_NOFILE_ENABLE == 0)
+                 if (app_check_curr_task(APP_PC_TASK) == false) {
+                     ///检查设备升级
+-                    dev_update_check(add);
++                    extern void tiivoo2_sd_update_checked(void);
++                    if (dev_update_check(add) != UPDATA_READY) {
++                        /* no update.ufw on the card: safe to draw the test card */
++                        tiivoo2_sd_update_checked();
++                    }
+                 }
+ #endif/*TCFG_DEV_UPDATE_IF_NOFILE_ENABLE*/
+             } else {
+diff --git a/sdk/cpu/br28/tools/isd_config_rule.c b/sdk/cpu/br28/tools/isd_config_rule.c
+index 6a7e863..cccdfb7 100644
+--- a/sdk/cpu/br28/tools/isd_config_rule.c
++++ b/sdk/cpu/br28/tools/isd_config_rule.c
+@@ -113,6 +113,7 @@ DB_UPDATE_DATA = YES; //generate db_update_data.bin
+ #endif
+ #else
+ NEW_FLASH_FS = YES;	//enable single bank flash framework
++FLASH_SIZE = CONFIG_FLASH_SIZE;		/* Tiivoo-2: stock image is laid out for the full 2 MB (key_mac @0x1FF000) */
+ #endif 				//CONFIG_DOUBLE_BANK_ENABLE
+ 
+ FORCE_4K_ALIGN = YES; // force aligin with 4k bytes
+@@ -140,7 +141,8 @@ LOADER_BAUD_RATE = CONFIG_LOADER_BAUD_RATE;
+ LOADER_ASK_BAUD_RATE = CONFIG_LOADER_ASK_BAUD_RATE;
+ BEFORE_LOADER_WAIT_TIME = CONFIG_BREFORE_LOADER_WAIT_TIME;
+ SERIAL_SEND_KEY = CONFIG_SERIAL_SEND_KEY;
+-OTP_CFG_SIZE=512;
++/* Tiivoo-2: stock image has no otp_cfg entry */
++// OTP_CFG_SIZE=512;
+ 
+ #if CONFIG_ANC_ENABLE
+ COMPACT_SETTING = YES;
+@@ -156,11 +158,11 @@ SUPPORTED_LIST = A, B, M, N, O, P;
+ 
+ [FW_ADDITIONAL]
+ #if ((RCSP_MODE != RCSP_MODE_OFF) && ((defined(TCFG_BROADCAST_ENABLE) && (TCFG_BROADCAST_ENABLE == 1)) || (defined(TCFG_CONNECTED_ENABLE) && (TCFG_CONNECTED_ENABLE == 1))))
+-FILE_LIST = (file = ota.bin: type = 100), (file = config.dat: type = 0xfb),\
++FILE_LIST = (file = ota.bin: type = 100), (file = config.dat: type = 0xfb),\
+ (file = file--authrun-JL701N-id-555.tkn:type=0xec)
+ #else
+-FILE_LIST = (file = ota.bin: type = 100),\
+-(file = file--authrun-JL701N-id-555.tkn:type=0xec)
++/* Tiivoo-2: stock ufw has no authrun token */
++FILE_LIST = (file = ota.bin: type = 100)
+ #endif
+ 
+ 
+@@ -188,7 +190,8 @@ EX_FLASH_IO = 4_PC01_PC02_PC04_PC05_PC00;	//data_width / CLK_pin / DO_pin / DI_p
+ #endif
+ 
+ #ifdef CONFIG_UPDATE_JUMP_TO_MASK
+-SD_LATCH_IO = PB02_PB08   //SD卡升级需要锁住的io,最大限制10个io
++/* Tiivoo-2 stock value: hold these pins (pin&level) while the loader flashes from SD */
++SD_LATCH_IO = PC06&0_PC08&0_PA03&1_PG02&0_PA05&1   //SD卡升级需要锁住的io,最大限制10个io
+ #endif
+ 
+               /* #0:disable */
+@@ -259,6 +262,14 @@ CONFIG_CUSTOM_CFG3_TYPE = CONFIG_CUSTOM_CFG3_VALUE;
+ 
+ //#############################################################################################################################################
+ 
++/* Tiivoo-2: match the stock flash layout exactly (from tiivoo.ufw headers):
++   PRCT 0..0x1D0000, VM 0x1D0000+0x2E000, BTIF 0x1FE000, key_mac 0x1FF000.
++   Stock Divoom firmware refuses (hangs on) an update whose layout differs, and a moved BTIF
++   would overwrite the speaker's Bluetooth/RF data. */
++#define CONFIG_VM_ADDR		0x1D0000
++#define CONFIG_VM_LEAST_SIZE	0x2E000
++#define CONFIG_BTIF_ADDR	0x1FE000
++#define CONFIG_PRCT_LEN		0x1D0000
+ #ifndef CONFIG_VM_ADDR
+ #define CONFIG_VM_ADDR		0
+ #endif
