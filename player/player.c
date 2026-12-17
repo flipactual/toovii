@@ -52,6 +52,11 @@ void soft_poweroff(u32 arg);
 void hci_connectable_control(u8 en);
 void hci_discoverable_control(u8 en);
 void ble_adv_enable(u8 en);
+void *divoom_malloc(u32 n, const char *func, u32 line);
+/* The screen task's own frame buffer (Divoom's init allocates it, 41088 bytes,
+ * and sends it once before the task starts): [[0x124F70 + 1080] + 0]. */
+#define SCREEN_OBJ (*(u8 ***)(0x124F70 + 1080))
+#define SCREEN_BUF (SCREEN_OBJ ? *SCREEN_OBJ : (u8 *)0)
 #define CTX_SLOT (*(struct ctx *volatile *)0x1252D0)
 #define IDLE_STATE (*(u32 **)(0x124F70 + 736))
 /* struct audio_dec_file_app_hdl and struct audio_dec_app_hdl, as the stock code lays them out */
@@ -223,7 +228,12 @@ static void lcd_push(struct ctx *c, u8 *buf)
 	c->dma = 1;
 }
 
-static u8 *backbuf(struct ctx *c) { return c->fb[c->back]; }
+static u8 *backbuf(struct ctx *c)
+{
+	if (!c->fb[1])
+		lcd_wait(c);    /* one buffer: let the last frame finish sending */
+	return c->fb[c->back];
+}
 
 static void show(struct ctx *c)
 {
@@ -911,23 +921,69 @@ static void library(struct ctx *c)
 	}
 }
 
+/* Sends one frame without the player's state: used before it exists. */
+static void raw_push(u8 *buf)
+{
+	u32 t = now();
+	while (!lcd_dma_done() && now() - t < 60)
+		;
+	lcd_dma_clear();
+	lcd_cs(1);
+	lcd_cs(0);
+	lcd_cmd(0x2A);
+	lcd_data(0); lcd_data(0); lcd_data(0); lcd_data(W - 1);
+	lcd_cmd(0x2B);
+	lcd_data(0); lcd_data(0); lcd_data(0); lcd_data(H - 1);
+	lcd_cmd(0x2C);
+	*gpio_out_reg(6) |= 0x40;
+	lcd_dma_send(buf, FRAME);
+}
+
+/* The system heap (zalloc/malloc) is small once Divoom has booted; Divoom's
+ * own allocator takes big blocks from its second heap. Try both. */
+static void *alloc(u32 n)
+{
+	void *p = divoom_malloc(n, 0, 0);
+	if (!p)
+		p = malloc(n);
+	return p;
+}
+
 void player_main(void *arg)
 {
-	struct ctx *c = zalloc(sizeof(struct ctx));
+	u8 *sb = SCREEN_BUF;
+	struct ctx *c;
 	s32 n;
 	u32 since;
 	(void)arg;
-	if (!c)
+	/* First thing on screen, before any allocation can fail. */
+	if (sb) {
+		fill(sb, 0, 0, W, H, C_BLACK);
+		center(sb, 40, "TOOVII", C_WHITE, 2);
+		raw_push(sb);
+	}
+	c = zalloc(sizeof(struct ctx));
+	if (!c) {
+		c = alloc(sizeof(struct ctx));
+		for (n = 0; c && n < (s32)sizeof(struct ctx); n++)
+			((u8 *)c)[n] = 0;
+	}
+	if (!c) {
+		if (sb) {
+			center(sb, 72, "OUT OF MEMORY", C_GREY, 1);
+			raw_push(sb);
+		}
 		for (;;)
 			nap();
+	}
 	c->magic = MAGIC;
-	c->fb[0] = malloc(FRAME);
-	c->fb[1] = malloc(FRAME);
+	c->fb[0] = sb;
+	c->fb[1] = alloc(FRAME);
 	if (!c->fb[0]) {
 		c->fb[0] = c->fb[1];
-		c->fb[1] = 0;
+		c->fb[1] = alloc(FRAME);
 	}
-	c->dma = 1;             /* Divoom's init may still be sending its last frame */
+	c->dma = 1;             /* the splash above may still be sending */
 	c->start_ms = now();
 	c->house_ms = c->start_ms;
 	c->bt_ms = c->start_ms;

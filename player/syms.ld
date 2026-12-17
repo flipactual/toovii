@@ -29,6 +29,7 @@ hci_connectable_control = 0x614210c;
 hci_discoverable_control = 0x614b55e;
 ble_adv_enable = 0x6002340;
 divoom_key_remap = 0x6000dee;
+divoom_malloc = 0x600139c;     /* Divoom allocator, type 2 heap: (size, func, line) */
 key_resume = 0x60016c0;
 key_skip = 0x6001700;
 

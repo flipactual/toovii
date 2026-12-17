@@ -21,6 +21,8 @@ typedef unsigned int u32;
 typedef int s32;
 
 struct ctx *host_ctx;
+u8 *host_sbuf;
+void *divoom_malloc(u32 n, const char *func, u32 line) { (void)func; (void)line; return getenv("HOST_NO_DHEAP") ? 0 : malloc(n); }
 u32 *host_idle;
 static u32 idle_state[8];
 static const char *card;
@@ -256,6 +258,7 @@ int main(int argc, char **argv)
 		nsteps++;
 	}
 	host_idle = idle_state;
+	host_sbuf = calloc(1, 41088);
 	player_main(0);
 	return 0;
 }

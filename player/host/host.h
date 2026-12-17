@@ -34,6 +34,9 @@ void soft_poweroff(u32 arg);
 void hci_connectable_control(u8 en);
 void hci_discoverable_control(u8 en);
 void ble_adv_enable(u8 en);
+void *divoom_malloc(u32 n, const char *func, u32 line);
+extern u8 *host_sbuf;
+#define SCREEN_BUF host_sbuf
 extern struct ctx *host_ctx;
 extern u32 *host_idle;
 #define CTX_SLOT host_ctx
