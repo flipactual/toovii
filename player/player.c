@@ -60,6 +60,8 @@ u8 saved_brightness(void);
 #define SCREEN_OBJ (*(u8 ***)(0x124F70 + 1080))
 #define SCREEN_BUF (SCREEN_OBJ ? *SCREEN_OBJ : (u8 *)0)
 #define CTX_SLOT (*(struct ctx *volatile *)0x1252D0)
+/* Backlight level set_brightness last applied (percent). */
+#define BL_LEVEL (*(volatile u32 *)(0x10B100 + 32))
 #define IDLE_STATE (*(u32 **)(0x124F70 + 736))
 /* struct audio_dec_file_app_hdl and struct audio_dec_app_hdl, as the stock code lays them out */
 #define DECP u8 *
@@ -157,7 +159,8 @@ struct ctx {
 	void *afd;
 	struct ahdl ah;
 	volatile u8 a_end;
-	volatile u8 a_err;    /* 1 decoder not created, 7 decoder failed to start */
+	volatile u8 a_err;
+	u8 bright;          /* backlight percent we keep */    /* 1 decoder not created, 7 decoder failed to start */
 	u8 paused;
 	u32 clk_ms;         /* wall time at which clk_pos was true */
 	u32 clk_pos;        /* playback position at clk_ms */
@@ -410,6 +413,12 @@ static void housekeeping(struct ctx *c)
 {
 	u32 t = now();
 	u32 up = t - c->start_ms;
+	/* Divoom's main task dims the screen to 0 after boot (its display code,
+	 * switched off, would have turned it back up). Keep it at our level. */
+	if (BL_LEVEL != c->bright) {
+		backlight_on();
+		set_brightness(c->bright);
+	}
 	if (t - c->house_ms >= 1000) {
 		u32 *idle = IDLE_STATE;
 		c->house_ms = t;
@@ -968,7 +977,7 @@ void player_main(void *arg)
 	u8 *sb = SCREEN_BUF;
 	struct ctx *c;
 	s32 n;
-	u32 since;
+	u32 since, bl;
 	(void)arg;
 	/* First thing on screen, before any allocation can fail. */
 	if (sb) {
@@ -979,8 +988,10 @@ void player_main(void *arg)
 	/* Divoom's display code, now switched off, used to set the backlight
 	 * level; backlight_on alone re-applies a level that was never set. */
 	backlight_on();
-	n = saved_brightness();
-	set_brightness(n >= 10 && n <= 100 ? n : 60);
+	bl = saved_brightness();
+	if (bl < 10 || bl > 100)
+		bl = 60;
+	set_brightness(bl);
 	c = zalloc(sizeof(struct ctx));
 	if (!c) {
 		c = alloc(sizeof(struct ctx));
@@ -996,6 +1007,7 @@ void player_main(void *arg)
 			nap();
 	}
 	c->magic = MAGIC;
+	c->bright = bl;
 	c->fb[0] = sb;
 	c->fb[1] = alloc(FRAME);
 	if (!c->fb[0]) {

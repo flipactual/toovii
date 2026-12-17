@@ -42,6 +42,8 @@ extern u8 *host_sbuf;
 extern struct ctx *host_ctx;
 extern u32 *host_idle;
 #define CTX_SLOT host_ctx
+extern u32 host_bl;
+#define BL_LEVEL host_bl
 #define IDLE_STATE host_idle
 struct hdec { u32 type; void *evt; void *hdl; const void *ops; };
 struct hfd { struct hdec *dec; u32 flag; void *file; };
