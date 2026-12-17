@@ -220,9 +220,9 @@ static void lcd_wait(struct ctx *c)
 	c->dma = 0;
 }
 
-static void lcd_push(struct ctx *c, u8 *buf)
+/* Window 0..159 x 0..127, then the frame by DMA; the caller waits for the last one. */
+static void lcd_send(u8 *buf)
 {
-	lcd_wait(c);
 	lcd_cs(0);
 	lcd_cmd(0x2A);          /* columns 0..159 */
 	lcd_data(0); lcd_data(0); lcd_data(0); lcd_data(W - 1);
@@ -231,6 +231,12 @@ static void lcd_push(struct ctx *c, u8 *buf)
 	lcd_cmd(0x2C);
 	*gpio_out_reg(6) |= 0x40;   /* DC high: pixel data */
 	lcd_dma_send(buf, FRAME);
+}
+
+static void lcd_push(struct ctx *c, u8 *buf)
+{
+	lcd_wait(c);
+	lcd_send(buf);
 	c->dma = 1;
 }
 
@@ -952,14 +958,7 @@ static void raw_push(u8 *buf)
 		;
 	lcd_dma_clear();
 	lcd_cs(1);
-	lcd_cs(0);
-	lcd_cmd(0x2A);
-	lcd_data(0); lcd_data(0); lcd_data(0); lcd_data(W - 1);
-	lcd_cmd(0x2B);
-	lcd_data(0); lcd_data(0); lcd_data(0); lcd_data(H - 1);
-	lcd_cmd(0x2C);
-	*gpio_out_reg(6) |= 0x40;
-	lcd_dma_send(buf, FRAME);
+	lcd_send(buf);
 }
 
 /* The system heap (zalloc/malloc) is small once Divoom has booted; Divoom's

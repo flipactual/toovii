@@ -35,24 +35,45 @@ saved_brightness = 0x6077164;  /* Divoom setting: screen brightness */
 key_resume = 0x60016c0;
 key_skip = 0x6001700;
 
-/* The player goes over Divoom's GIF player and game screens, which the
-   patch leaves unreachable. */
-CAVE_START = 0x606c870;    /* 16-aligned, as the linker places .text */
-CAVE_END = 0x6070022;
+/*
+ * Where the player goes: code that only Divoom's display state machine can
+ * reach. The patch makes that machine return at once (0x6049a22), so these
+ * functions never run again. Found by a reference scan of v316086: no call,
+ * branch or stored pointer from live code lands inside them. mkplayer.py
+ * checks each region's bytes against v316086 before writing.
+ */
+MEMORY
+{
+	MAIN  (rx) : ORIGIN = 0x6049a28, LENGTH = 0x604a9ee - 0x6049a28  /* the state machine, after its new "r0 = 0; rts" */
+	RODAT (rx) : ORIGIN = 0x606ce40, LENGTH = 0x606d194 - 0x606ce40
+	PRE   (rx) : ORIGIN = 0x6049968, LENGTH = 0x6049a22 - 0x6049968
+	S1    (rx) : ORIGIN = 0x6047c7e, LENGTH = 0x6047d7a - 0x6047c7e
+	S2    (rx) : ORIGIN = 0x6047952, LENGTH = 0x6047a4a - 0x6047952
+	S3    (rx) : ORIGIN = 0x606e3ea, LENGTH = 0x606e4d4 - 0x606e3ea
+	S4    (rx) : ORIGIN = 0x6049802, LENGTH = 0x60498e2 - 0x6049802
+	S5    (rx) : ORIGIN = 0x606d378, LENGTH = 0x606d44c - 0x606d378
+}
 
 SECTIONS
 {
-	. = CAVE_START;
+	.t_pre : { *(.text.message) *(.text.center) } > PRE
+	.t_s1 : { *(.text.lib_load) } > S1
+	.t_s2 : { *(.text.next_action) } > S2
+	.t_s3 : { *(.text.begin_at) } > S3
+	.t_s4 : { *(.text.show) *(.text.text_w) *(.text.scat) } > S4
+	.t_s5 : { *(.text.housekeeping) *(.text.osd_wanted) *(.text.touch_osd) } > S5
+	.t_str : { *(.rodata.str*) } > MAIN
+	.r_main : {
+		*(.rodata .rodata.*)
+		*(.data.rel.ro .data.rel.ro.*)
+	} > RODAT
 	.text : {
 		*(.text.player_main)
 		*(.text .text.*)
-		*(.rodata .rodata.*)
-		*(.data.rel.ro .data.rel.ro.*)
-	}
-	.data : { *(.data .data.* .sdata .sdata.*) }
-	.bss : { *(.bss .bss.* .sbss .sbss.* COMMON) }
+	} > MAIN
+	.data : { *(.data .data.* .sdata .sdata.*) } > MAIN
+	.bss : { *(.bss .bss.* .sbss .sbss.* COMMON) } > MAIN
 	/DISCARD/ : { *(.comment) *(.note*) }
 }
 ASSERT(SIZEOF(.data) == 0, "the player cannot have writable globals: they would sit in flash")
 ASSERT(SIZEOF(.bss) == 0, "the player cannot have writable globals: they would sit in flash")
-ASSERT(CAVE_START + SIZEOF(.text) <= CAVE_END, "the player does not fit in the cave")

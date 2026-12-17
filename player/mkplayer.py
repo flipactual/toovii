@@ -10,8 +10,8 @@ every byte the patch replaces is checked against your dump first, and the
 script stops if any differ.
 
 What it changes in app.bin (addresses are virtual, file offset + 0x6000100):
-  0x606c870  the player (player.bin), over Divoom's GIF player and game
-             screens, which nothing can reach once the display is off
+  the player, in pieces (out/parts.txt), over code that only Divoom's
+             display state machine can reach (regions below)
   0x6049a22  Divoom's display state machine returns at once: no boot logo,
              clock, menus or pop-ups ("r0 = 0; rts")
   0x6097dfa  the screen task "dm_lcd_queue" starts player_main instead
@@ -31,9 +31,18 @@ APP = 0x2100            # app.bin in flash
 APPLEN = 1855416
 HEADLEN = 1855640
 VA = 0x6000100          # virtual address of app.bin offset 0
-CAVE, CAVE_END = 0x606C864, 0x6070022
-LOAD = 0x606C870         # player.bin goes here (16-aligned, as syms.ld links it)
-CAVE_SHA1 = "64c1f3d0bfbaf4ff626c2778ff229aa6adebf67f"   # Divoom v316086
+# Code only the display state machine reaches, and its SHA-1 in v316086.
+# syms.ld places the player's sections inside these.
+REGIONS = {
+    (0x6049A26, 0x604A9EE): "31c01628e85ab56aaa6b9b9d3af92c5d430469e4",
+    (0x606CE40, 0x606D194): "0dd82196a953d934e1e2080c3bf91fe5935ff99e",
+    (0x6049968, 0x6049A22): "5fce06f5622fcb6123f8f0cffb24e526d0222988",
+    (0x6047C7E, 0x6047D7A): "7f96e8757826c6f1bf71cac34c5c4d8c9f983c02",
+    (0x6047952, 0x6047A4A): "8a41f42269100bcb3ce33a998f830bcff21051e8",
+    (0x606E3EA, 0x606E4D4): "f4ae7fe0fa74b4d4f008eefee16ad8ee8c93d9c0",
+    (0x6049802, 0x60498E2): "a7d69356c83b73a08e3b4e59b7583c0cafb6c83e",
+    (0x606D378, 0x606D44C): "fcd7a0eb2ef00b180cfe7601b9672ba6d39ae28b",
+}
 
 
 def goto4(pc, target):
@@ -50,18 +59,23 @@ def main():
     ap.add_argument("--flash", required=True, help="your stock 2 MB flash dump")
     ap.add_argument("--out", required=True)
     ap.add_argument("--build", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "out"),
-                    help="folder with player.bin and entry.txt from build.sh")
+                    help="folder with parts.txt and entry.txt from build.sh")
     a = ap.parse_args()
     sys.path.insert(0, a.jl)
     from jltech.crc import jl_crc16
     from jltech.cipher import jl_sfc_cipher
 
-    player = open(os.path.join(a.build, "player.bin"), "rb").read()
+    parts = []
+    for line in open(os.path.join(a.build, "parts.txt")):
+        addr, name = line.split()
+        parts.append((int(addr, 16), open(os.path.join(a.build, name), "rb").read()))
     syms = {}
     for line in open(os.path.join(a.build, "entry.txt")):
         addr, _, name = line.split()
         syms[name] = int(addr, 16)
-    assert LOAD + len(player) <= CAVE_END, "player too big for the cave"
+    for va, data in parts:
+        if not any(lo <= va and va + len(data) <= hi for lo, hi in REGIONS):
+            sys.exit("part at %#x (%d bytes) is outside the dead regions" % (va, len(data)))
 
     fw = bytearray(open(a.flash, "rb").read())
     end = APP + APPLEN
@@ -73,16 +87,15 @@ def main():
         o = APP + va - VA
         return fw[o:o + n]
 
-    cave_old = bytes(at(CAVE, CAVE_END - CAVE))
-    edits = [
-        (LOAD, cave_old[LOAD - CAVE:LOAD - CAVE + len(player)], player),
+    for (lo, hi), sha in REGIONS.items():
+        if sha and hashlib.sha1(bytes(at(lo, hi - lo))).hexdigest() != sha:
+            sys.exit("code at %#x is not Divoom v316086's: refusing to patch" % lo)
+    edits = [(va, bytes(at(va, len(data))), data) for va, data in parts] + [
         (0x6049A22, bytes.fromhex("7e04e29b"), bytes.fromhex("40208000")),
         (0x6097DFA, bytes.fromhex("718a49e0"), goto4(0x6097DFA, syms["player_main"])),
         (0x60B2B76, bytes.fromhex("0001"), bytes.fromhex("0003")),
         (0x60016BA, bytes.fromhex("6888bfea"), goto4(0x60016BA, syms["key_hook"])),
     ]
-    if hashlib.sha1(cave_old).hexdigest() != CAVE_SHA1:
-        sys.exit("the code at the cave is not Divoom v316086's: refusing to patch")
     for va, old, new in edits:
         o = APP + va - VA
         if bytes(fw[o:o + len(old)]) != old:
@@ -104,8 +117,8 @@ def main():
     assert jl_crc16(bytes(chk[APP:end])) == struct.unpack_from("<H", chk, 0x2022)[0]
     assert jl_crc16(bytes(chk[0x2002:0x2020])) == struct.unpack_from("<H", chk, 0x2000)[0]
     open(a.out + ".app.bin", "wb").write(plain[APP:end])
-    print("wrote %s (player %d bytes at %#x, entry %#x, key hook %#x)" % (
-        a.out, len(player), LOAD, syms["player_main"], syms["key_hook"]))
+    print("wrote %s (player %d bytes in %d parts, entry %#x, key hook %#x)" % (
+        a.out, sum(len(d) for _, d in parts), len(parts), syms["player_main"], syms["key_hook"]))
 
 
 if __name__ == "__main__":
