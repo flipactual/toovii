@@ -1,0 +1,50 @@
+/* Stand-ins for the stock firmware functions, so player.c runs on a Mac. */
+#define fopen h_fopen
+#define fread h_fread
+#define fseek h_fseek
+#define fclose h_fclose
+#define malloc h_malloc
+#define free h_free
+void *h_fopen(const char *path, const char *mode);
+int h_fread(void *f, void *buf, u32 len);
+int h_fseek(void *f, int off, int orig);
+int h_fclose(void *f);
+void *zalloc(u32 n);
+void *h_malloc(u32 n);
+void h_free(void *p);
+void os_time_dly(u32 ticks);
+u32 timer_get_ms(void);
+void app_audio_set_volume(u8 state, s32 vol, u8 fade);
+s32 app_audio_get_volume(u8 state);
+void lcd_cmd(u8 c);
+void lcd_data(u8 d);
+volatile u32 *gpio_out_reg(u32 gpio);
+void lcd_dma_send(void *buf, u32 len);
+int lcd_dma_done(void);
+void lcd_dma_clear(void);
+void lcd_cs(u32 high);
+void backlight_on(void);
+void *file_app_create(const char *name, u8 mix);
+int file_app_open(void *fd);
+void file_app_stop(void *fd);
+int file_app_evt(void *priv, int event, int *param);
+void power_on_pic_over(void);
+void divoom_power_off(void);
+void soft_poweroff(u32 arg);
+void hci_connectable_control(u8 en);
+void hci_discoverable_control(u8 en);
+void ble_adv_enable(u8 en);
+extern struct ctx *host_ctx;
+extern u32 *host_idle;
+#define CTX_SLOT host_ctx
+#define IDLE_STATE host_idle
+struct hdec { u32 type; void *evt; void *hdl; const void *ops; };
+struct hfd { struct hdec *dec; u32 flag; void *file; };
+#define FD_DEC(fd) (((struct hfd *)(fd))->dec)
+#define FD_FLAG(fd) (((struct hfd *)(fd))->flag)
+#define FD_FILE(fd) (((struct hfd *)(fd))->file)
+#define DEC_TYPE(d) ((d)->type)
+#define DEC_EVT(d) ((d)->evt)
+#define DEC_HDL(d) ((d)->hdl)
+#define DEC_OPS(d) ((d)->ops)
+#define DECP struct hdec *

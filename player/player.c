@@ -1,0 +1,961 @@
+/*
+ * Toovii player: a standalone microSD video player for the Divoom Tiivoo-2.
+ *
+ * It runs in place of Divoom's screen task ("dm_lcd_queue") inside the stock
+ * firmware. Divoom's display state machine is switched off by the patch, so
+ * nothing else draws: no boot logo, clock, menus or pop-ups. The player owns
+ * the 160x128 screen and every key, plays sound through the stock MP3
+ * decoder, and reads its videos from the card's VIDEOS folder.
+ *
+ * Card layout (written by tools/toovii-add):
+ *   VIDEOS/LIBRARY.TXT   one line per video: "V0001.TVV|TITLE"
+ *   VIDEOS/V0001.TVV     header, raw 160x128 RGB565 frames, CBR MP3
+ *
+ * Build: player/build.sh (needs the Jieli pi32v2 toolchain). The same file
+ * builds on a Mac with -DHOST for the offline test in player/host/.
+ */
+typedef unsigned char u8;
+typedef unsigned short u16;
+typedef unsigned int u32;
+typedef int s32;
+
+#ifdef HOST
+#include "host/host.h"
+#else
+/* Stock firmware functions. Their addresses are in syms.ld. */
+void *fopen(const char *path, const char *mode);
+int fread(void *f, void *buf, u32 len);
+int fseek(void *f, int off, int orig);
+int fclose(void *f);
+void *zalloc(u32 n);
+void *malloc(u32 n);
+void free(void *p);
+void os_time_dly(u32 ticks);
+u32 timer_get_ms(void);
+void app_audio_set_volume(u8 state, s32 vol, u8 fade);
+s32 app_audio_get_volume(u8 state);
+void lcd_cmd(u8 c);
+void lcd_data(u8 d);
+volatile u32 *gpio_out_reg(u32 gpio);
+void lcd_dma_send(void *buf, u32 len);
+int lcd_dma_done(void);
+void lcd_dma_clear(void);
+void lcd_cs(u32 high);
+void backlight_on(void);
+void *file_app_create(const char *name, u8 mix);
+int file_app_open(void *fd);
+void file_app_stop(void *fd);
+int file_app_evt(void *priv, int event, int *param);
+void power_on_pic_over(void);
+void divoom_power_off(void);
+void soft_poweroff(u32 arg);
+void hci_connectable_control(u8 en);
+void hci_discoverable_control(u8 en);
+void ble_adv_enable(u8 en);
+#define CTX_SLOT (*(struct ctx *volatile *)0x1252D0)
+#define IDLE_STATE (*(u32 **)(0x124F70 + 736))
+/* struct audio_dec_file_app_hdl and struct audio_dec_app_hdl, as the stock code lays them out */
+#define DECP u8 *
+#define FD_DEC(fd) (((u8 **)(fd))[0])
+#define FD_FLAG(fd) (((u32 *)(fd))[2])
+#define FD_FILE(fd) (((void **)(fd))[3])
+#define DEC_TYPE(d) (*(u32 *)((d) + 432))
+#define DEC_EVT(d) (*(void **)((d) + 452))
+#define DEC_HDL(d) (*(void **)((d) + 496))
+#define DEC_OPS(d) (*(const void **)((d) + 500))
+#endif
+
+#include "font.h"
+
+#define W 160
+#define H 128
+#define FRAME (W * H * 2)
+#define MAGIC 0x54565631        /* "TVV1" */
+#define MAX_VIDEOS 200
+#define LIB_MAX 12288
+#define CHUNK 4096
+#define DIR "storage/sd1/C/VIDEOS/"
+#define VOL_MAX 16
+#define OSD_MS 2500
+
+/* RGB565, stored big-endian: the panel takes the high byte first. */
+#define RGB(r, g, b) ((((r) & 0xf8) << 8) | (((g) & 0xfc) << 3) | ((b) >> 3))
+#define BE(c) ((u16)((((c) & 0xff) << 8) | ((c) >> 8)))
+#define C_BLACK BE(RGB(0, 0, 0))
+#define C_WHITE BE(RGB(255, 255, 255))
+#define C_GREY BE(RGB(150, 150, 160))
+#define C_DIM BE(RGB(70, 70, 80))
+#define C_BAR BE(RGB(28, 28, 36))
+#define C_ACCENT BE(RGB(255, 170, 40))
+#define C_SEL BE(RGB(40, 90, 200))
+
+enum { K_IO = 0, K_AD = 1, K_RDEC = 6 };
+enum { E_CLICK = 0, E_LONG = 1, E_HOLD = 2, E_UP = 3, E_DOUBLE = 4, E_TRIPLE = 5 };
+enum {
+	A_NONE, A_UP, A_DOWN, A_LEFT, A_RIGHT, A_OK, A_BACK,
+	A_NEXT, A_PREV, A_VOLUP, A_VOLDN, A_POWER
+};
+
+struct key_event { u8 init; u8 type; u16 event; u32 value; };
+
+/* Video file header, little-endian, 512 bytes on disk (first 128 used). */
+struct tvv {
+	u32 magic;
+	u16 w, h;
+	u32 fps_milli;      /* frames per 1000 seconds */
+	u32 nframes;
+	u32 frame_off;
+	u32 frame_size;
+	u32 audio_off;
+	u32 audio_size;
+	u32 afr_bytes;      /* bytes per MP3 frame (CBR, no padding) */
+	u32 afr_us;         /* microseconds per MP3 frame */
+	u32 duration_ms;
+	u32 audio_delay_ms; /* video waits this long for the sound to start */
+	u32 reserved[4];
+	char title[64];
+};
+
+/* What the MP3 decoder reads through: the audio part of a .TVV file. */
+struct ahdl { void *f; u32 base, size, pos, fpos; volatile u32 first_ms; };
+struct aops {
+	int (*read)(struct ahdl *h, void *buf, u32 len);
+	int (*seek)(struct ahdl *h, int off, int orig);
+	int (*len)(struct ahdl *h);
+};
+
+struct video { char *name; char *title; };
+
+struct ctx {
+	u32 magic;
+	volatile u8 kh, kt;
+	u32 kq[16];
+	u8 *fb[2];
+	u8 back;
+	u8 dma;
+	u32 start_ms;
+	u32 house_ms;
+	u32 bt_ms;
+	u8 bt_n;
+	s32 vol;
+	/* library */
+	char *lib;
+	struct video v[MAX_VIDEOS];
+	s32 nv;
+	s32 sel;
+	s32 top;
+	/* playback */
+	void *vf;
+	struct tvv hd;
+	void *afd;
+	struct ahdl ah;
+	volatile u8 a_end;
+	u8 paused;
+	u32 clk_ms;         /* wall time at which clk_pos was true */
+	u32 clk_pos;        /* playback position at clk_ms */
+	u32 delay_ms;
+	u32 pause_pos;
+	s32 shown, loaded;
+	u32 osd_until;
+	u8 osd_drawn;
+	char path[64];
+};
+
+static u32 now(void) { return timer_get_ms(); }
+static void nap(void) { os_time_dly(1); }
+
+static void sleep_ms(u32 ms)
+{
+	u32 t = now();
+	while (now() - t < ms)
+		nap();
+}
+
+static u32 slen(const char *s)
+{
+	u32 n = 0;
+	while (s[n])
+		n++;
+	return n;
+}
+
+static char *scat(char *d, const char *s)
+{
+	while (*s)
+		*d++ = *s++;
+	*d = 0;
+	return d;
+}
+
+static void zero(void *p, u32 n)
+{
+	u8 *b = p;
+	while (n--)
+		*b++ = 0;
+}
+
+/* ---------- screen ---------- */
+
+static void lcd_wait(struct ctx *c)
+{
+	u32 t;
+	if (!c->dma)
+		return;
+	t = now();
+	while (!lcd_dma_done() && now() - t < 60)
+		;
+	lcd_dma_clear();
+	lcd_cs(1);
+	c->dma = 0;
+}
+
+static void lcd_push(struct ctx *c, u8 *buf)
+{
+	lcd_wait(c);
+	lcd_cs(0);
+	lcd_cmd(0x2A);          /* columns 0..159 */
+	lcd_data(0); lcd_data(0); lcd_data(0); lcd_data(W - 1);
+	lcd_cmd(0x2B);          /* rows 0..127 */
+	lcd_data(0); lcd_data(0); lcd_data(0); lcd_data(H - 1);
+	lcd_cmd(0x2C);
+	*gpio_out_reg(6) |= 0x40;   /* DC high: pixel data */
+	lcd_dma_send(buf, FRAME);
+	c->dma = 1;
+}
+
+static u8 *backbuf(struct ctx *c) { return c->fb[c->back]; }
+
+static void show(struct ctx *c)
+{
+	lcd_push(c, c->fb[c->back]);
+	if (c->fb[1])
+		c->back ^= 1;
+}
+
+static void fill(u8 *fb, s32 x, s32 y, s32 w, s32 h, u16 col)
+{
+	s32 i, j;
+	if (x < 0) { w += x; x = 0; }
+	if (y < 0) { h += y; y = 0; }
+	if (x + w > W) w = W - x;
+	if (y + h > H) h = H - y;
+	for (j = 0; j < h; j++) {
+		u16 *p = (u16 *)(fb + ((y + j) * W + x) * 2);
+		for (i = 0; i < w; i++)
+			p[i] = col;
+	}
+}
+
+/* Draws text in the 5x7 font, 6 px per character at scale 1. */
+static s32 text(u8 *fb, s32 x, s32 y, const char *s, u16 col, s32 sc, s32 maxw)
+{
+	s32 x0 = x;
+	while (*s) {
+		u8 ch = (u8)*s++;
+		const u8 *g;
+		s32 cx, cy;
+		if (ch >= 'a' && ch <= 'z')
+			ch -= 32;
+		if (ch > 127)
+			ch = ' ';
+		if (maxw && x + 6 * sc - x0 > maxw)
+			break;
+		g = font5x7 + ch * 5;
+		for (cx = 0; cx < 5; cx++)
+			for (cy = 0; cy < 7; cy++)
+				if (g[cx] & (1 << cy))
+					fill(fb, x + cx * sc, y + cy * sc, sc, sc, col);
+		x += 6 * sc;
+	}
+	return x;
+}
+
+static s32 text_w(const char *s, s32 sc) { return (s32)slen(s) * 6 * sc - sc; }
+
+static void center(u8 *fb, s32 y, const char *s, u16 col, s32 sc)
+{
+	text(fb, (W - text_w(s, sc)) / 2, y, s, col, sc, 0);
+}
+
+static void message(struct ctx *c, const char *big, const char *l1, const char *l2)
+{
+	u8 *fb = backbuf(c);
+	fill(fb, 0, 0, W, H, C_BLACK);
+	center(fb, 40, big, C_WHITE, 2);
+	if (l1)
+		center(fb, 72, l1, C_GREY, 1);
+	if (l2)
+		center(fb, 84, l2, C_GREY, 1);
+	show(c);
+}
+
+static char *num(char *d, u32 v, u32 digits)
+{
+	char t[10];
+	u32 n = 0;
+	do { t[n++] = '0' + v % 10; v /= 10; } while (v || n < digits);
+	while (n)
+		*d++ = t[--n];
+	*d = 0;
+	return d;
+}
+
+static char *clock_str(char *d, u32 ms)
+{
+	u32 s = ms / 1000;
+	d = num(d, s / 60, 2);
+	*d++ = ':';
+	return num(d, s % 60, 2);
+}
+
+/* ---------- keys ---------- */
+
+/*
+ * Called from the stock key scanner for every key event, through the
+ * trampoline in stub.s. Returns 0 to keep the event from Divoom.
+ */
+int player_key(struct key_event *e)
+{
+	struct ctx *c = CTX_SLOT;
+	u8 h, n;
+	if (!c || c->magic != MAGIC)
+		return 1;
+	h = c->kh;
+	n = (h + 1) & 15;
+	if (n != c->kt) {
+		c->kq[h] = ((u32)e->type << 16) | ((u32)(e->event & 0xff) << 8) | (e->value & 0xff);
+		c->kh = n;
+	}
+	return 0;
+}
+
+static s32 key_action(u32 k)
+{
+	u32 type = k >> 16, ev = (k >> 8) & 0xff, val = k & 0xff;
+	if (type == K_RDEC)
+		return val == 0 ? A_VOLUP : A_VOLDN;
+	if (type == K_IO) {
+		if (ev == E_LONG)
+			return A_POWER;
+		if (val == 0) {
+			if (ev == E_CLICK) return A_OK;
+			if (ev == E_DOUBLE) return A_NEXT;
+			if (ev == E_TRIPLE) return A_PREV;
+		} else if (ev == E_CLICK) {
+			return A_BACK;
+		}
+		return A_NONE;
+	}
+	if (type == K_AD) {
+		if (ev == E_LONG || ev == E_UP)
+			return A_NONE;
+		if (ev == E_HOLD && val > 3)
+			return A_NONE;
+		switch (val) {
+		case 0: return A_UP;
+		case 1: return A_LEFT;
+		case 2: return A_DOWN;
+		case 3: return A_RIGHT;
+		case 4: return A_OK;
+		default: return A_BACK;
+		}
+	}
+	return A_NONE;
+}
+
+static void power_off(struct ctx *c);
+
+static s32 next_action(struct ctx *c)
+{
+	while (c->kt != c->kh) {
+		u32 k = c->kq[c->kt];
+		s32 a;
+		c->kt = (c->kt + 1) & 15;
+		a = key_action(k);
+		if (a == A_POWER) {
+			/* the hold that switched the speaker on is not a power-off */
+			if (now() - c->start_ms > 5000)
+				power_off(c);
+			continue;
+		}
+		if (a != A_NONE)
+			return a;
+	}
+	return A_NONE;
+}
+
+/* ---------- housekeeping: Bluetooth off, no idle power-off ---------- */
+
+static void bt_off(void)
+{
+	hci_discoverable_control(0);
+	hci_connectable_control(0);
+	ble_adv_enable(0);
+}
+
+static void housekeeping(struct ctx *c)
+{
+	u32 t = now();
+	u32 up = t - c->start_ms;
+	if (t - c->house_ms >= 1000) {
+		u32 *idle = IDLE_STATE;
+		c->house_ms = t;
+		if (idle)
+			idle[3] = 0;    /* Divoom's idle auto-off counter */
+	}
+	/* Divoom turns Bluetooth on during boot; keep switching it off. */
+	if (up > 3000 && t - c->bt_ms >= (c->bt_n < 4 ? 2000 : 10000)) {
+		c->bt_ms = t;
+		c->bt_n++;
+		bt_off();
+	}
+}
+
+static void wait_ms(struct ctx *c, u32 ms)
+{
+	u32 t = now();
+	while (now() - t < ms) {
+		housekeeping(c);
+		nap();
+	}
+}
+
+/* ---------- sound ---------- */
+
+static int a_read(struct ahdl *h, void *buf, u32 len)
+{
+	int n;
+	if (!h->first_ms)
+		h->first_ms = now() | 1;
+	if (h->pos >= h->size)
+		return 0;
+	if (len > h->size - h->pos)
+		len = h->size - h->pos;
+	if (h->fpos != h->pos)
+		fseek(h->f, h->base + h->pos, 0);
+	n = fread(h->f, buf, len);
+	if (n > 0) {
+		h->pos += n;
+		h->fpos = h->pos;
+	} else {
+		h->fpos = 0xffffffff;
+		n = 0;
+	}
+	return n;
+}
+
+static int a_seek(struct ahdl *h, int off, int orig)
+{
+	s32 p = off;
+	if (orig == 1)
+		p += h->pos;
+	else if (orig == 2)
+		p += h->size;
+	if (p < 0)
+		p = 0;
+	if ((u32)p > h->size)
+		p = h->size;
+	h->pos = p;
+	return 0;
+}
+
+static int a_len(struct ahdl *h) { return h->size; }
+
+static const struct aops audio_ops = { a_read, a_seek, a_len };
+
+static int a_evt(void *priv, int ev, int *param)
+{
+	struct ctx *c = CTX_SLOT;
+	/* 7 = start failed, 9 = end of data: stop is ours, not the decoder's */
+	if (ev == 7 || ev == 9) {
+		if (c && c->magic == MAGIC)
+			c->a_end = 1;
+		return 0;
+	}
+	return file_app_evt(priv, ev, param);
+}
+
+static void audio_stop(struct ctx *c)
+{
+	if (c->afd) {
+		file_app_stop(c->afd);
+		c->afd = 0;
+	}
+}
+
+/* Starts the sound at pos_ms, rounded down to an MP3 frame. Returns that position. */
+static u32 audio_start(struct ctx *c, u32 pos_ms)
+{
+	struct tvv *hd = &c->hd;
+	u32 fus8 = hd->afr_us / 8, idx;
+	DECP dec;
+	void *fd;
+	audio_stop(c);
+	c->a_end = 1;
+	if (!hd->audio_size || !hd->afr_bytes || !fus8)
+		return pos_ms;
+	idx = pos_ms * 125 / fus8;
+	pos_ms = idx * fus8 / 125;
+	if (idx * hd->afr_bytes >= hd->audio_size)
+		return pos_ms;
+	fd = file_app_create(c->path, 1);
+	if (!fd)
+		return pos_ms;
+	c->ah.f = FD_FILE(fd);
+	c->ah.base = hd->audio_off;
+	c->ah.size = hd->audio_size;
+	c->ah.pos = idx * hd->afr_bytes;
+	c->ah.fpos = 0xffffffff;
+	c->ah.first_ms = 0;
+	FD_FLAG(fd) = 1;                          /* music volume, not tone volume */
+	dec = FD_DEC(fd);
+	DEC_TYPE(dec) = 1;                        /* MP3 */
+	DEC_EVT(dec) = (void *)a_evt;
+	DEC_HDL(dec) = &c->ah;
+	DEC_OPS(dec) = &audio_ops;
+	c->a_end = 0;
+	c->afd = fd;
+	file_app_open(fd);
+	return pos_ms;
+}
+
+static void set_volume(struct ctx *c, s32 v)
+{
+	if (v < 0) v = 0;
+	if (v > VOL_MAX) v = VOL_MAX;
+	c->vol = v;
+	app_audio_set_volume(1, v, 1);
+}
+
+/* ---------- library ---------- */
+
+static void lib_free(struct ctx *c)
+{
+	if (c->lib)
+		free(c->lib);
+	c->lib = 0;
+	c->nv = 0;
+}
+
+/* Returns -1 when there is no card (or no VIDEOS/LIBRARY.TXT), else the count. */
+static s32 lib_load(struct ctx *c)
+{
+	void *f;
+	s32 n, i;
+	char *p, *end;
+	lib_free(c);
+	f = fopen(DIR "LIBRARY.TXT", "r");
+	if (!f)
+		return -1;
+	c->lib = malloc(LIB_MAX + 1);
+	if (!c->lib) {
+		fclose(f);
+		return -1;
+	}
+	n = fread(f, c->lib, LIB_MAX);
+	fclose(f);
+	if (n < 0)
+		n = 0;
+	c->lib[n] = 0;
+	p = c->lib;
+	end = c->lib + n;
+	i = 0;
+	while (p < end && i < MAX_VIDEOS) {
+		char *line = p, *bar = 0;
+		while (p < end && *p != '\n' && *p != '\r') {
+			if (*p == '|' && !bar)
+				bar = p;
+			p++;
+		}
+		while (p < end && (*p == '\n' || *p == '\r'))
+			*p++ = 0;
+		if (*line == '#' || !bar || bar == line)
+			continue;
+		*bar = 0;
+		c->v[i].name = line;
+		c->v[i].title = bar[1] ? bar + 1 : line;
+		i++;
+	}
+	c->nv = i;
+	if (c->sel >= i)
+		c->sel = i ? i - 1 : 0;
+	return i;
+}
+
+#define ROWS 8
+#define ROW_H 14
+#define LIST_Y 16
+
+static void draw_library(struct ctx *c)
+{
+	u8 *fb = backbuf(c);
+	char t[16], *e;
+	s32 i;
+	if (c->sel < c->top)
+		c->top = c->sel;
+	if (c->sel >= c->top + ROWS)
+		c->top = c->sel - ROWS + 1;
+	fill(fb, 0, 0, W, H, C_BLACK);
+	fill(fb, 0, 0, W, 13, C_BAR);
+	text(fb, 4, 3, "VIDEOS", C_ACCENT, 1, 0);
+	e = num(t, c->sel + 1, 1);
+	*e++ = '/';
+	num(e, c->nv, 1);
+	text(fb, W - 4 - text_w(t, 1), 3, t, C_GREY, 1, 0);
+	for (i = 0; i < ROWS && c->top + i < c->nv; i++) {
+		s32 k = c->top + i, y = LIST_Y + i * ROW_H;
+		u16 fg = C_GREY;
+		if (k == c->sel) {
+			fill(fb, 0, y, W, ROW_H - 1, C_SEL);
+			fg = C_WHITE;
+		}
+		text(fb, 5, y + 3, c->v[k].title, fg, 1, W - 10);
+	}
+	if (c->nv > ROWS) {         /* scroll bar */
+		s32 bh = (H - LIST_Y) * ROWS / c->nv, by;
+		if (bh < 6) bh = 6;
+		by = LIST_Y + (H - LIST_Y - bh) * c->top / (c->nv - ROWS);
+		fill(fb, W - 2, by, 2, bh, C_DIM);
+	}
+	show(c);
+}
+
+/* ---------- playback ---------- */
+
+static u32 play_pos(struct ctx *c)
+{
+	u32 t, el;
+	if (c->paused)
+		return c->pause_pos;
+	t = now();
+	el = t - c->clk_ms;
+	el = el > c->delay_ms ? el - c->delay_ms : 0;
+	return c->clk_pos + el;
+}
+
+static void begin_at(struct ctx *c, u32 pos)
+{
+	if (pos >= c->hd.duration_ms)
+		pos = c->hd.duration_ms ? c->hd.duration_ms - 1 : 0;
+	pos = audio_start(c, pos);
+	c->clk_pos = pos;
+	c->clk_ms = now();
+	c->delay_ms = c->afd ? c->hd.audio_delay_ms : 0;
+	c->paused = 0;
+}
+
+static s32 frame_at(struct ctx *c, u32 ms)
+{
+	u32 f = ms / 1000 * c->hd.fps_milli / 1000 + (ms % 1000) * c->hd.fps_milli / 1000000;
+	return (s32)f;
+}
+
+static int read_frame(struct ctx *c, s32 f, u8 *buf)
+{
+	u32 got = 0;
+	if (fseek(c->vf, c->hd.frame_off + (u32)f * FRAME, 0) < 0)
+		return 0;
+	while (got < FRAME) {
+		int n = fread(c->vf, buf + got, CHUNK);
+		if (n <= 0)
+			return 0;
+		got += n;
+	}
+	return 1;
+}
+
+static void draw_osd(struct ctx *c, u8 *fb)
+{
+	char t[24], *e;
+	u32 pos = play_pos(c), dur = c->hd.duration_ms;
+	s32 x, w;
+	fill(fb, 0, H - 18, W, 18, C_BAR);
+	/* progress bar */
+	w = dur ? (s32)((pos / 100) * (W - 8) / (dur / 100 + 1)) : 0;
+	fill(fb, 4, H - 17, W - 8, 2, C_DIM);
+	fill(fb, 4, H - 17, w, 2, C_ACCENT);
+	text(fb, 4, H - 11, c->paused ? "\x02" : "\x01", C_WHITE, 1, 0);
+	e = clock_str(t, pos);
+	e = scat(e, " / ");
+	clock_str(e, dur);
+	text(fb, 14, H - 11, t, C_WHITE, 1, 0);
+	e = num(t, c->vol, 1);
+	x = W - 4 - text_w(t, 1);
+	text(fb, x, H - 11, t, C_WHITE, 1, 0);
+	text(fb, x - 8, H - 11, "\x03", C_GREY, 1, 0);
+}
+
+static void touch_osd(struct ctx *c) { c->osd_until = now() + OSD_MS; }
+
+static u8 osd_wanted(struct ctx *c)
+{
+	return c->paused || (s32)(c->osd_until - now()) > 0;
+}
+
+/* Shows frame f (reading it if needed) with the on-screen bar when due. */
+static int present(struct ctx *c, s32 f)
+{
+	u8 *fb = backbuf(c);
+	if (f != c->loaded) {
+		if (!read_frame(c, f, fb))
+			return 0;
+	}
+	c->osd_drawn = osd_wanted(c);
+	if (c->osd_drawn)
+		draw_osd(c, fb);
+	show(c);
+	c->shown = f;
+	c->loaded = -1;
+	return 1;
+}
+
+static void video_close(struct ctx *c)
+{
+	audio_stop(c);
+	if (c->vf)
+		fclose(c->vf);
+	c->vf = 0;
+}
+
+static int video_open(struct ctx *c, s32 i)
+{
+	struct tvv *hd = &c->hd;
+	char *e = scat(c->path, DIR);
+	scat(e, c->v[i].name);
+	video_close(c);
+	c->vf = fopen(c->path, "r");
+	if (!c->vf)
+		return 0;
+	if (fread(c->vf, hd, sizeof *hd) != sizeof *hd || hd->magic != MAGIC ||
+	    hd->w != W || hd->h != H || hd->frame_size != FRAME || !hd->nframes ||
+	    !hd->fps_milli) {
+		video_close(c);
+		return 0;
+	}
+	if (!hd->duration_ms)
+		hd->duration_ms = hd->nframes * 1000 / hd->fps_milli * 1000;
+	return 1;
+}
+
+enum { P_DONE, P_LIBRARY, P_NEXT, P_PREV, P_ERROR };
+
+static s32 play(struct ctx *c, s32 i)
+{
+	s32 a, f, last = -1;
+	if (!video_open(c, i))
+		return P_ERROR;
+	c->shown = -1;
+	c->loaded = -1;
+	c->paused = 0;
+	c->osd_until = 0;
+	touch_osd(c);
+	begin_at(c, 0);
+	for (;;) {
+		u32 pos;
+		housekeeping(c);
+		while ((a = next_action(c)) != A_NONE) {
+			switch (a) {
+			case A_OK:
+				if (c->paused) {
+					begin_at(c, c->pause_pos);
+				} else {
+					c->pause_pos = play_pos(c);
+					audio_stop(c);
+					c->paused = 1;
+				}
+				touch_osd(c);
+				last = -1;
+				break;
+			case A_LEFT:
+			case A_RIGHT: {
+				s32 p = (s32)play_pos(c) + (a == A_LEFT ? -10000 : 10000);
+				if (p < 0)
+					p = 0;
+				if ((u32)p >= c->hd.duration_ms) {
+					video_close(c);
+					return P_NEXT;
+				}
+				if (c->paused)
+					c->pause_pos = p;
+				else
+					begin_at(c, p);
+				touch_osd(c);
+				last = -1;
+				break;
+			}
+			case A_VOLUP:
+			case A_VOLDN:
+				set_volume(c, c->vol + (a == A_VOLUP ? 1 : -1));
+				touch_osd(c);
+				last = -1;
+				break;
+			case A_UP:
+			case A_PREV:
+				/* past the first 3 s, "previous" restarts this video */
+				if (play_pos(c) > 3000) {
+					c->paused = 0;
+					begin_at(c, 0);
+					touch_osd(c);
+					last = -1;
+					break;
+				}
+				video_close(c);
+				return P_PREV;
+			case A_DOWN:
+			case A_NEXT:
+				video_close(c);
+				return P_NEXT;
+			case A_BACK:
+				video_close(c);
+				return P_LIBRARY;
+			}
+		}
+		pos = play_pos(c);
+		f = frame_at(c, pos);
+		if (f >= (s32)c->hd.nframes) {
+			f = c->hd.nframes - 1;
+			if (c->a_end || pos > c->hd.duration_ms + 1500) {
+				video_close(c);
+				return P_DONE;
+			}
+		}
+		/* redraw when the frame changes, or the bar appears/disappears/updates */
+		if (f != c->shown || last == -1 || c->osd_drawn != osd_wanted(c)) {
+			if (!present(c, f)) {
+				video_close(c);
+				return P_ERROR;
+			}
+			last = now();
+			/* read the next frame while this one is on screen */
+			if (!c->paused && f + 1 < (s32)c->hd.nframes) {
+				if (read_frame(c, f + 1, backbuf(c)))
+					c->loaded = f + 1;
+			}
+		} else {
+			nap();
+		}
+	}
+}
+
+/* ---------- power ---------- */
+
+static void power_off(struct ctx *c)
+{
+	video_close(c);
+	message(c, "GOODBYE", 0, 0);
+	lcd_wait(c);
+	divoom_power_off();
+	sleep_ms(3000);
+	soft_poweroff(0);
+	for (;;)
+		nap();
+}
+
+/* ---------- main ---------- */
+
+static void library(struct ctx *c)
+{
+	s32 a, r, i;
+	u32 poll = now();
+	draw_library(c);
+	for (;;) {
+		housekeeping(c);
+		a = next_action(c);
+		if (a == A_NONE) {
+			/* notice a card being taken out */
+			if (now() - poll > 2000) {
+				void *f = fopen(DIR "LIBRARY.TXT", "r");
+				poll = now();
+				if (!f)
+					return;
+				fclose(f);
+			}
+			nap();
+			continue;
+		}
+		switch (a) {
+		case A_UP: case A_PREV: case A_VOLDN:
+			if (c->sel > 0) c->sel--;
+			break;
+		case A_DOWN: case A_NEXT: case A_VOLUP:
+			if (c->sel < c->nv - 1) c->sel++;
+			break;
+		case A_LEFT:
+			c->sel = c->sel > ROWS ? c->sel - ROWS : 0;
+			break;
+		case A_OK: case A_RIGHT:
+			i = c->sel;
+			for (;;) {
+				r = play(c, i);
+				if (r == P_ERROR) {
+					message(c, "CAN'T PLAY", c->v[i].name, "IS IT ON THE CARD?");
+					wait_ms(c, 2500);
+					if (lib_load(c) <= 0)
+						return;
+					break;
+				}
+				if (r == P_LIBRARY)
+					break;
+				if (r == P_PREV)
+					i = i > 0 ? i - 1 : 0;
+				else if (i + 1 < c->nv)
+					i++;
+				else
+					break;      /* end of the library */
+				c->sel = i;
+			}
+			c->sel = i < c->nv ? i : 0;
+			break;
+		}
+		draw_library(c);
+	}
+}
+
+void player_main(void *arg)
+{
+	struct ctx *c = zalloc(sizeof(struct ctx));
+	s32 n;
+	u32 since;
+	(void)arg;
+	if (!c)
+		for (;;)
+			nap();
+	c->magic = MAGIC;
+	c->fb[0] = malloc(FRAME);
+	c->fb[1] = malloc(FRAME);
+	if (!c->fb[0]) {
+		c->fb[0] = c->fb[1];
+		c->fb[1] = 0;
+	}
+	c->dma = 1;             /* Divoom's init may still be sending its last frame */
+	c->start_ms = now();
+	c->house_ms = c->start_ms;
+	c->bt_ms = c->start_ms;
+	c->vol = app_audio_get_volume(1);
+	if (c->vol < 0 || c->vol > VOL_MAX)
+		c->vol = 8;
+	CTX_SLOT = c;
+	if (!c->fb[0])
+		for (;;)
+			nap();
+	message(c, "TOOVII", 0, 0);
+	backlight_on();
+	power_on_pic_over();    /* let Divoom's main task finish booting */
+	since = now();
+	for (;;) {
+		n = lib_load(c);
+		if (n > 0) {
+			library(c);
+			since = now();
+			continue;
+		}
+		/* the card can take a moment to mount after power-on */
+		if (now() - since > 2500 || n == 0) {
+			if (n == 0)
+				message(c, "NO VIDEOS", "ADD VIDEOS ON A MAC", "WITH TOOVII-ADD");
+			else
+				message(c, "INSERT CARD", "MICROSD CARD WITH", "VIDEOS FROM TOOVII-ADD");
+		}
+		wait_ms(c, 1000);
+	}
+}

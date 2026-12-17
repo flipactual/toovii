@@ -1,0 +1,217 @@
+#!/usr/bin/env python3
+"""Add videos to a Tiivoo-2 microSD card for the Toovii player.
+
+    toovii-add movie.mp4 [more.mov ...] [--card /Volumes/CARD] [--title "Name"]
+    toovii-add --list [--card ...]
+    toovii-add --remove 3 [--card ...]
+
+Each video becomes VIDEOS/Vnnnn.TVV on the card and a line in
+VIDEOS/LIBRARY.TXT. Videos already on the card stay where they are; new ones
+are added at the end of the library.
+
+Needs ffmpeg with libmp3lame (brew install ffmpeg).
+
+.TVV layout (little-endian):
+  0    512-byte header (see HEADER below)
+  512  frames: raw 160x128 RGB565 big-endian, 40960 bytes each
+  ...  audio, 512-aligned: CBR MP3, 48 kHz, 128 kbit/s, no bit reservoir,
+       so every frame is 384 bytes, 24 ms, and decodes on its own
+"""
+import argparse
+import os
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+
+W, H = 160, 128
+FRAME = W * H * 2
+MAGIC = 0x54565631  # "TVV1" read as a little-endian u32
+AFR_BYTES, AFR_US = 384, 24000
+AUDIO_DELAY_MS = 120
+# magic, w, h, fps_milli, nframes, frame_off, frame_size, audio_off,
+# audio_size, afr_bytes, afr_us, duration_ms, audio_delay_ms, 4 reserved, title
+HEADER = struct.Struct("<IHHIIIIIIIIII16x64s")
+FONT = set(" ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.,:-+/!?'\"()&_#%")
+LIB = "LIBRARY.TXT"
+
+
+def die(msg):
+    sys.exit("toovii-add: " + msg)
+
+
+def run(cmd):
+    p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if p.returncode:
+        die("%s failed:\n%s" % (cmd[0], p.stderr.decode(errors="replace")[-2000:]))
+    return p.stdout
+
+
+def clean_title(t):
+    t = t.upper().replace("\t", " ").replace("|", "/")
+    t = "".join(ch if ch in FONT else " " for ch in t)
+    return re.sub(" +", " ", t).strip()[:60] or "UNTITLED"
+
+
+def find_card(arg):
+    if arg:
+        if not os.path.isdir(arg):
+            die("no such folder: " + arg)
+        return arg
+    out = subprocess.run(["mount"], stdout=subprocess.PIPE).stdout.decode()
+    vols = [m.group(1) for m in re.finditer(r" on (/Volumes/.+?) \((msdos|exfat)", out)]
+    if len(vols) == 1:
+        return vols[0]
+    if not vols:
+        die("no microSD card found. Put it in the Mac, or pass --card /Volumes/NAME")
+    die("more than one card: pass --card, one of: " + ", ".join(vols))
+
+
+def read_library(vdir):
+    lib = []
+    path = os.path.join(vdir, LIB)
+    if os.path.exists(path):
+        for line in open(path, encoding="latin-1").read().splitlines():
+            if "|" in line and not line.startswith("#"):
+                name, title = line.split("|", 1)
+                if name:
+                    lib.append([name.strip(), title.strip()])
+    known = {n.upper() for n, _ in lib}
+    # videos on the card that the library lost (for example after a copy by hand)
+    for f in sorted(os.listdir(vdir)):
+        if f.upper().endswith(".TVV") and f.upper() not in known and not f.startswith("._"):
+            try:
+                hd = HEADER.unpack(open(os.path.join(vdir, f), "rb").read(HEADER.size))
+                lib.append([f.upper(), hd[-1].split(b"\0")[0].decode("latin-1")])
+            except Exception:
+                pass
+    return lib
+
+
+def write_library(vdir, lib):
+    tmp = os.path.join(vdir, "LIBRARY.TMP")
+    with open(tmp, "w", encoding="latin-1", newline="\n") as f:
+        for name, title in lib:
+            f.write("%s|%s\n" % (name, title))
+    os.replace(tmp, os.path.join(vdir, LIB))
+
+
+def next_name(vdir, lib):
+    used = {n.upper() for n, _ in lib} | {f.upper() for f in os.listdir(vdir)}
+    for i in range(1, 10000):
+        n = "V%04d.TVV" % i
+        if n not in used:
+            return n
+    die("the library is full")
+
+
+def mp3_frames(data):
+    """Checks the MP3 is the fixed 384-byte frames the player seeks in."""
+    i = 0
+    if data[:3] == b"ID3":
+        size = (data[6] << 21) | (data[7] << 14) | (data[8] << 7) | data[9]
+        i = 10 + size
+    data = data[i:]
+    n = len(data) // AFR_BYTES
+    for k in range(n):
+        h = data[k * AFR_BYTES:k * AFR_BYTES + 4]
+        # MPEG1 layer III, 128 kbit/s, 48 kHz, no padding
+        if h[0] != 0xFF or (h[1] & 0xFE) != 0xFA or (h[2] & 0xFE) != 0x94:
+            die("MP3 frame %d is not 128 kbit/s 48 kHz CBR (%s)" % (k, h.hex()))
+    return data[:n * AFR_BYTES]
+
+
+def convert(src, dst, title, fps):
+    with tempfile.TemporaryDirectory() as tmp:
+        raw = os.path.join(tmp, "v.raw")
+        mp3 = os.path.join(tmp, "a.mp3")
+        vf = ("scale=%d:%d:force_original_aspect_ratio=decrease:flags=lanczos,"
+              "pad=%d:%d:(ow-iw)/2:(oh-ih)/2:black,fps=%s,format=rgb565be" % (W, H, W, H, fps))
+        run(["ffmpeg", "-v", "error", "-y", "-i", src, "-map", "0:v:0", "-vf", vf,
+             "-f", "rawvideo", "-pix_fmt", "rgb565be", raw])
+        has_audio = b"audio" in run(["ffprobe", "-v", "error", "-select_streams", "a",
+                                     "-show_entries", "stream=codec_type", "-of", "csv=p=0", src])
+        audio = b""
+        if has_audio:
+            run(["ffmpeg", "-v", "error", "-y", "-i", src, "-map", "0:a:0", "-vn",
+                 "-ac", "2", "-ar", "48000", "-c:a", "libmp3lame", "-b:a", "128k",
+                 "-reservoir", "0", "-write_xing", "0", "-id3v2_version", "0",
+                 "-f", "mp3", mp3])
+            audio = mp3_frames(open(mp3, "rb").read())
+        nframes = os.path.getsize(raw) // FRAME
+        if not nframes:
+            die("no video frames in " + src)
+        fps_milli = int(round(float(fps) * 1000))
+        duration = max(nframes * 1000000 // fps_milli, len(audio) // AFR_BYTES * AFR_US // 1000)
+        frame_off = 512
+        audio_off = frame_off + nframes * FRAME
+        audio_off = (audio_off + 511) // 512 * 512
+        hd = HEADER.pack(MAGIC, W, H, fps_milli, nframes, frame_off, FRAME,
+                         audio_off if audio else 0, len(audio), AFR_BYTES, AFR_US,
+                         duration, AUDIO_DELAY_MS, title.encode("latin-1"))
+        part = dst + ".part"
+        with open(part, "wb") as out:
+            out.write(hd.ljust(512, b"\0"))
+            with open(raw, "rb") as r:
+                shutil.copyfileobj(r, out, 1 << 20)
+            out.truncate(frame_off + nframes * FRAME)
+            if audio:
+                out.seek(audio_off)
+                out.write(audio)
+        os.replace(part, dst)
+        return nframes, duration, len(audio)
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Add videos to a Tiivoo-2 card for the Toovii player.")
+    ap.add_argument("videos", nargs="*", help="video files (anything ffmpeg reads)")
+    ap.add_argument("--card", help="the card's folder, such as /Volumes/TIIVOO (found by itself if only one card is in)")
+    ap.add_argument("--title", help="title in the speaker's list (default: the file name)")
+    ap.add_argument("--fps", default="12", help="frames per second on the speaker (default 12)")
+    ap.add_argument("--list", action="store_true", help="show the card's library")
+    ap.add_argument("--remove", type=int, metavar="N", help="remove video number N (as --list shows it)")
+    a = ap.parse_args()
+    if not a.videos and not a.list and a.remove is None:
+        ap.print_help()
+        return
+    for tool in ("ffmpeg", "ffprobe"):
+        if not shutil.which(tool):
+            die("needs %s: brew install ffmpeg" % tool)
+    card = find_card(a.card)
+    vdir = os.path.join(card, "VIDEOS")
+    os.makedirs(vdir, exist_ok=True)
+    lib = read_library(vdir)
+    if a.remove is not None:
+        if not 1 <= a.remove <= len(lib):
+            die("no video number %d" % a.remove)
+        name, title = lib.pop(a.remove - 1)
+        try:
+            os.remove(os.path.join(vdir, name))
+        except FileNotFoundError:
+            pass
+        write_library(vdir, lib)
+        print("removed %s (%s)" % (title, name))
+    for src in a.videos:
+        if not os.path.isfile(src):
+            die("no such file: " + src)
+        title = clean_title(a.title if a.title and len(a.videos) == 1 else os.path.splitext(os.path.basename(src))[0])
+        name = next_name(vdir, lib)
+        print("converting %s ..." % src, flush=True)
+        n, dur, asize = convert(src, os.path.join(vdir, name), title, a.fps)
+        lib.append([name, title])
+        write_library(vdir, lib)    # after each video, so a stop part way keeps the rest
+        print("added %s as %s: %d frames, %d:%02d%s" % (
+            title, name, n, dur // 60000, dur // 1000 % 60, "" if asize else ", no sound"))
+    if a.list or a.videos:
+        print("\n%s holds %d video%s:" % (card, len(lib), "" if len(lib) == 1 else "s"))
+        for i, (name, title) in enumerate(lib, 1):
+            print("%3d  %-12s %s" % (i, name, title))
+    if a.videos:
+        # macOS leaves ._ files and .Trashes on FAT cards; the speaker ignores them
+        print("\nEject the card in Finder before taking it out.")
+
+
+if __name__ == "__main__":
+    main()

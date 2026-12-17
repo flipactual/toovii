@@ -1,0 +1,261 @@
+/*
+ * Offline test for player.c: runs the player on a Mac against a folder that
+ * stands in for the microSD card, with simulated time, keys, screen and MP3
+ * decoder. Usage: host <card-dir> <script>
+ *
+ * Script lines (times in ms of simulated time):
+ *   key  <t> <type> <event> <value>   type 0 io, 1 ad, 6 knob; event 0 click, 1 long, 4 double
+ *   shot <t> <file.ppm>               save the screen
+ *   eject <t>                         take the card out
+ *   end  <t>
+ * Every screen push is logged as "push t=.. tag=.." where tag is the first
+ * pixel (the test video writes the frame number there).
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef unsigned char u8;
+typedef unsigned short u16;
+typedef unsigned int u32;
+typedef int s32;
+
+struct ctx *host_ctx;
+u32 *host_idle;
+static u32 idle_state[8];
+static const char *card;
+static int ejected;
+static unsigned long long now_us;
+static u8 screen[160 * 128 * 2];
+static unsigned long long dma_end;
+struct hdec { u32 type; void *evt; void *hdl; const void *ops; };
+struct fdec { struct hdec *dec; u32 flag; FILE *file; };
+static struct fdec *active;
+int player_key(void *e);
+void player_main(void *arg);
+
+/* ---- time ---- */
+u32 timer_get_ms(void) { return (u32)(now_us / 10000) * 10; }
+
+static void audio_tick(void);
+static void script_tick(void);
+
+void os_time_dly(u32 ticks)
+{
+	while (ticks--) {
+		now_us += 10000;
+		audio_tick();
+		script_tick();
+	}
+}
+
+/* ---- files: 1 MB/s like the 1-bit 12 MHz card ---- */
+static const char *map(const char *path)
+{
+	static char buf[512];
+	const char *p = "storage/sd1/C/";
+	if (ejected || strncmp(path, p, strlen(p)))
+		return 0;
+	snprintf(buf, sizeof buf, "%s/%s", card, path + strlen(p));
+	return buf;
+}
+
+void *h_fopen(const char *path, const char *mode)
+{
+	const char *m = map(path);
+	now_us += 3000;
+	return m ? fopen(m, "rb") : 0;
+}
+
+int h_fread(void *f, void *buf, u32 len)
+{
+	size_t n = fread(buf, 1, len, f);
+	now_us += n + 300;
+	return (int)n;
+}
+
+int h_fseek(void *f, int off, int orig) { now_us += 200; return fseek(f, off, orig); }
+int h_fclose(void *f) { return fclose(f); }
+void *zalloc(u32 n) { return calloc(1, n); }
+void *h_malloc(u32 n) { return malloc(n); }
+void h_free(void *p) { free(p); }
+
+/* ---- screen ---- */
+static int win_ok;
+static u32 gpio;
+void lcd_cmd(u8 c) { if (c == 0x2C) win_ok = 1; }
+void lcd_data(u8 d) { (void)d; }
+volatile u32 *gpio_out_reg(u32 g) { (void)g; return &gpio; }
+void lcd_cs(u32 high) { (void)high; }
+void lcd_dma_clear(void) {}
+int lcd_dma_done(void) { now_us += 100; return now_us >= dma_end; }
+
+void lcd_dma_send(void *buf, u32 len)
+{
+	if (!win_ok || len != sizeof screen || !(gpio & 0x40)) {
+		printf("BAD PUSH\n");
+		exit(1);
+	}
+	if (now_us < dma_end) {
+		printf("PUSH WHILE BUSY\n");
+		exit(1);
+	}
+	memcpy(screen, buf, len);
+	dma_end = now_us + 14000;
+	printf("push t=%llu tag=%u", now_us / 1000, (screen[0] << 8) | screen[1]);
+	if (active) {
+		u32 *h = active->dec->hdl;
+		/* sound heard now = bytes read, less ~60 ms the decoder holds */
+		printf(" audio=%u", ((u32 *)((char *)h + sizeof(void *)))[2] / 384 * 24 - 60);
+	}
+	printf("\n");
+}
+
+static void save(const char *name)
+{
+	FILE *f = fopen(name, "wb");
+	int i;
+	fprintf(f, "P6\n160 128\n255\n");
+	for (i = 0; i < 160 * 128; i++) {
+		u16 c = (screen[i * 2] << 8) | screen[i * 2 + 1];
+		fputc(((c >> 11) & 31) * 255 / 31, f);
+		fputc(((c >> 5) & 63) * 255 / 63, f);
+		fputc((c & 31) * 255 / 31, f);
+	}
+	fclose(f);
+}
+
+/* ---- sound: a decoder that reads 16 KB/s through the player's file ops ---- */
+static s32 volume = 9;
+void app_audio_set_volume(u8 st, s32 v, u8 fade) { printf("volume %d\n", v); volume = v; }
+s32 app_audio_get_volume(u8 st) { return volume; }
+
+struct ops { int (*read)(void *, void *, u32); int (*seek)(void *, int, int); int (*len)(void *); };
+static unsigned long long a_start, a_bytes;
+
+void *file_app_create(const char *name, u8 mix)
+{
+	struct fdec *fd;
+	const char *m = map(name);
+	if (!m)
+		return 0;
+	fd = calloc(1, sizeof *fd);
+	fd->dec = calloc(1, sizeof *fd->dec);
+	fd->file = fopen(m, "rb");
+	fd->dec->hdl = fd->file;
+	return fd;
+}
+
+int file_app_open(void *p)
+{
+	struct fdec *fd = p;
+	if (fd->dec->type != 1 || fd->flag != 1) {
+		printf("BAD AUDIO SETUP\n");
+		exit(1);
+	}
+	active = fd;
+	a_start = now_us;
+	a_bytes = 0;
+	printf("audio open t=%llu\n", now_us / 1000);
+	return 1;
+}
+
+void file_app_stop(void *p)
+{
+	struct fdec *fd = p;
+	if (active == fd)
+		active = 0;
+	fclose(fd->file);
+	free(fd->dec);
+	free(fd);
+	printf("audio stop t=%llu\n", now_us / 1000);
+}
+
+int file_app_evt(void *priv, int ev, int *param) { return 0; }
+
+static void audio_tick(void)
+{
+	u8 buf[160];
+	struct ops *o;
+	void *h;
+	int (*evt)(void *, int, int *);
+	if (!active || now_us - a_start < 60000)
+		return;
+	o = (struct ops *)active->dec->ops;
+	h = active->dec->hdl;
+	evt = (int (*)(void *, int, int *))active->dec->evt;
+	/* 16 000 bytes a second, however long the player kept the "CPU" */
+	while (a_bytes < (now_us - a_start - 60000) * 16 / 1000) {
+		int n = o->read(h, buf, sizeof buf);
+		if (n <= 0) {
+			struct fdec *fd = active;
+			active = 0;
+			evt(fd, 9, 0);
+			return;
+		}
+		a_bytes += n;
+	}
+}
+
+/* ---- the rest of the stock firmware ---- */
+void backlight_on(void) {}
+void power_on_pic_over(void) { printf("pic_over\n"); }
+void divoom_power_off(void) { printf("power off t=%llu\n", now_us / 1000); exit(0); }
+void soft_poweroff(u32 a) { exit(0); }
+void hci_connectable_control(u8 en) {}
+void hci_discoverable_control(u8 en) {}
+static int bt_calls;
+void ble_adv_enable(u8 en) { if (!bt_calls++) printf("bluetooth off t=%llu\n", now_us / 1000); }
+
+/* ---- script ---- */
+struct step { u32 t; char kind[8]; int a, b, c; char file[256]; };
+static struct step steps[256];
+static int nsteps, next_step;
+
+static void script_tick(void)
+{
+	u32 t = timer_get_ms();
+	while (next_step < nsteps && steps[next_step].t <= t) {
+		struct step *s = &steps[next_step++];
+		if (!strcmp(s->kind, "key")) {
+			u8 e[8] = { 0, (u8)s->a, (u8)s->b, 0, (u8)s->c, 0, 0, 0 };
+			printf("key t=%u %d %d %d -> %s\n", t, s->a, s->b, s->c,
+			       player_key(e) ? "divoom" : "player");
+		} else if (!strcmp(s->kind, "shot")) {
+			save(s->file);
+			printf("shot %s\n", s->file);
+		} else if (!strcmp(s->kind, "eject")) {
+			ejected = 1;
+			printf("eject\n");
+		} else if (!strcmp(s->kind, "end")) {
+			printf("end t=%u idle=%u\n", t, idle_state[3]);
+			exit(0);
+		}
+	}
+	idle_state[3]++;
+}
+
+int main(int argc, char **argv)
+{
+	FILE *f;
+	char line[512];
+	if (argc < 3) {
+		fprintf(stderr, "usage: host <card-dir> <script>\n");
+		return 2;
+	}
+	card = argv[1];
+	f = fopen(argv[2], "r");
+	while (f && fgets(line, sizeof line, f)) {
+		struct step *s = &steps[nsteps];
+		if (line[0] == '#' || sscanf(line, "%7s %u", s->kind, &s->t) < 2)
+			continue;
+		if (!strcmp(s->kind, "key"))
+			sscanf(line, "%*s %*u %d %d %d", &s->a, &s->b, &s->c);
+		else if (!strcmp(s->kind, "shot"))
+			sscanf(line, "%*s %*u %255s", s->file);
+		nsteps++;
+	}
+	host_idle = idle_state;
+	player_main(0);
+	return 0;
+}
