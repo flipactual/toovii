@@ -34,6 +34,8 @@ void soft_poweroff(u32 arg);
 void hci_connectable_control(u8 en);
 void hci_discoverable_control(u8 en);
 void ble_adv_enable(u8 en);
+void set_brightness(u32 percent);
+u8 saved_brightness(void);
 void *divoom_malloc(u32 n, const char *func, u32 line);
 extern u8 *host_sbuf;
 #define SCREEN_BUF host_sbuf

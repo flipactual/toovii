@@ -22,6 +22,8 @@ typedef int s32;
 
 struct ctx *host_ctx;
 u8 *host_sbuf;
+void set_brightness(u32 p) { printf("brightness %u\n", p); }
+u8 saved_brightness(void) { return 0; }
 void *divoom_malloc(u32 n, const char *func, u32 line) { (void)func; (void)line; return getenv("HOST_NO_DHEAP") ? 0 : malloc(n); }
 u32 *host_idle;
 static u32 idle_state[8];

@@ -53,6 +53,8 @@ void hci_connectable_control(u8 en);
 void hci_discoverable_control(u8 en);
 void ble_adv_enable(u8 en);
 void *divoom_malloc(u32 n, const char *func, u32 line);
+void set_brightness(u32 percent);
+u8 saved_brightness(void);
 /* The screen task's own frame buffer (Divoom's init allocates it, 41088 bytes,
  * and sends it once before the task starts): [[0x124F70 + 1080] + 0]. */
 #define SCREEN_OBJ (*(u8 ***)(0x124F70 + 1080))
@@ -155,6 +157,7 @@ struct ctx {
 	void *afd;
 	struct ahdl ah;
 	volatile u8 a_end;
+	volatile u8 a_err;    /* 1 decoder not created, 7 decoder failed to start */
 	u8 paused;
 	u32 clk_ms;         /* wall time at which clk_pos was true */
 	u32 clk_pos;        /* playback position at clk_ms */
@@ -478,8 +481,11 @@ static int a_evt(void *priv, int ev, int *param)
 	struct ctx *c = CTX_SLOT;
 	/* 7 = start failed, 9 = end of data: stop is ours, not the decoder's */
 	if (ev == 7 || ev == 9) {
-		if (c && c->magic == MAGIC)
+		if (c && c->magic == MAGIC) {
 			c->a_end = 1;
+			if (ev == 7)
+				c->a_err = 7;
+		}
 		return 0;
 	}
 	return file_app_evt(priv, ev, param);
@@ -502,6 +508,7 @@ static u32 audio_start(struct ctx *c, u32 pos_ms)
 	void *fd;
 	audio_stop(c);
 	c->a_end = 1;
+	c->a_err = 0;
 	if (!hd->audio_size || !hd->afr_bytes || !fus8)
 		return pos_ms;
 	idx = pos_ms * 125 / fus8;
@@ -509,8 +516,10 @@ static u32 audio_start(struct ctx *c, u32 pos_ms)
 	if (idx * hd->afr_bytes >= hd->audio_size)
 		return pos_ms;
 	fd = file_app_create(c->path, 1);
-	if (!fd)
+	if (!fd) {
+		c->a_err = 1;
 		return pos_ms;
+	}
 	c->ah.f = FD_FILE(fd);
 	c->ah.base = hd->audio_off;
 	c->ah.size = hd->audio_size;
@@ -689,6 +698,11 @@ static void draw_osd(struct ctx *c, u8 *fb)
 	e = scat(e, " / ");
 	clock_str(e, dur);
 	text(fb, 14, H - 11, t, C_WHITE, 1, 0);
+	if (c->a_err) {
+		x = W - 4 - text_w("NO SOUND", 1);
+		text(fb, x, H - 11, "NO SOUND", C_ACCENT, 1, 0);
+		return;
+	}
 	e = num(t, c->vol, 1);
 	x = W - 4 - text_w(t, 1);
 	text(fb, x, H - 11, t, C_WHITE, 1, 0);
@@ -699,7 +713,7 @@ static void touch_osd(struct ctx *c) { c->osd_until = now() + OSD_MS; }
 
 static u8 osd_wanted(struct ctx *c)
 {
-	return c->paused || (s32)(c->osd_until - now()) > 0;
+	return c->paused || c->a_err || (s32)(c->osd_until - now()) > 0;
 }
 
 /* Shows frame f (reading it if needed) with the on-screen bar when due. */
@@ -962,6 +976,11 @@ void player_main(void *arg)
 		center(sb, 40, "TOOVII", C_WHITE, 2);
 		raw_push(sb);
 	}
+	/* Divoom's display code, now switched off, used to set the backlight
+	 * level; backlight_on alone re-applies a level that was never set. */
+	backlight_on();
+	n = saved_brightness();
+	set_brightness(n >= 10 && n <= 100 ? n : 60);
 	c = zalloc(sizeof(struct ctx));
 	if (!c) {
 		c = alloc(sizeof(struct ctx));
@@ -995,7 +1014,6 @@ void player_main(void *arg)
 		for (;;)
 			nap();
 	message(c, "TOOVII", 0, 0);
-	backlight_on();
 	power_on_pic_over();    /* let Divoom's main task finish booting */
 	since = now();
 	for (;;) {
