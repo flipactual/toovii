@@ -870,11 +870,6 @@ static void begin_at(struct ctx *c, u32 pos)
 {
 	if (pos >= c->hd.duration_ms)
 		pos = c->hd.duration_ms ? c->hd.duration_ms - 1 : 0;
-	/* Every jump starts from the top of the file: stock f_seek (0x6159de0)
-	 * then walks the cluster chain from the first cluster, as pause and a
-	 * skip back always have. Walking on from the current cluster is what
-	 * only a skip forward did, and a skip forward is what did not work. */
-	fseek(c->vf, 0, 0);
 	pos = audio_start(c, pos);
 	c->clk_pos = pos;
 	c->clk_ms = now();
@@ -903,6 +898,15 @@ static int read_frame(struct ctx *c, s32 f, u8 *buf)
 	return 1;
 }
 
+/* TEST: the last key on the bar as four digits: the key queue's count
+ * (0 to 15, it wraps), then type, event, value. 5130 is AD (1), click (0),
+ * value 3. A key the player ignores shows too. */
+static void __attribute__((noinline)) keyv(struct ctx *c, char *e)
+{
+	u32 k = c->lastk;
+	num(e, c->kt * 1000 + ((k >> 16) & 15) * 100 + ((k >> 8) & 15) * 10 + (k & 15), 4);
+}
+
 static void draw_osd(struct ctx *c, u8 *fb)
 {
 	char t[24], *e;
@@ -915,8 +919,9 @@ static void draw_osd(struct ctx *c, u8 *fb)
 	fill(fb, 4, H - 17, w, 2, C_ACCENT);
 	text(fb, 4, H - 11, c->paused ? "\x02" : "\x01", C_WHITE, 1, 0);
 	e = clock_str(t, pos);
-	e = scat(e, " / ");
-	clock_str(e, dur);
+	/* TEST: the last key in place of the length */
+	*e++ = ' ';
+	keyv(c, e);
 	text(fb, 14, H - 11, t, C_WHITE, 1, 0);
 	if (c->a_err) {
 		x = W - 4 - text_w("NO SOUND", 1);

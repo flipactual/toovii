@@ -86,7 +86,7 @@ SECTIONS
 		*(.rodata.str*)
 		*(.data.rel.ro .data.rel.ro.*)
 		. = ALIGN(2);
-		*(.text.a_evt)          /* code: the region has room left over */
+		*(.text.a_evt) *(.text.keyv)          /* code: the region has room left over */
 	} > RODAT
 	.text : {
 		*(.text.player_main)
