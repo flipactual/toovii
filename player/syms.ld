@@ -58,20 +58,28 @@ MEMORY
 	S4    (rx) : ORIGIN = 0x6049802, LENGTH = 0x60498e2 - 0x6049802
 	S5    (rx) : ORIGIN = 0x606d378, LENGTH = 0x606d44c - 0x606d378
 	S6    (rx) : ORIGIN = 0x60486f2, LENGTH = 0x6048780 - 0x60486f2
+	/* LVGL-only code, dead once the ui task stops before its loop; only
+	 * referenced from the old display machine (MAIN) */
+	N1    (rx) : ORIGIN = 0x606c44e, LENGTH = 0x606c4ce - 0x606c44e
+	N2    (rx) : ORIGIN = 0x606d7d2, LENGTH = 0x606d852 - 0x606d7d2
+	N3    (rx) : ORIGIN = 0x602d8ec, LENGTH = 0x602d95c - 0x602d8ec
 }
 
 SECTIONS
 {
 	.t_pre : { *(.text.message) *(.text.center) } > PRE
-	.t_s1 : { *(.text.lib_load) } > S1
-	.t_s2 : { *(.text.next_action) } > S2
-	.t_s3 : { *(.text.begin_at) } > S3
-	.t_s4 : { *(.text.show) *(.text.text_w) *(.text.scat) } > S4
-	.t_s5 : { *(.text.housekeeping) } > S5
-	.t_str : { *(.rodata.str*) } > MAIN
-	.t_s6 : { *(.text.audio_stop) *(.text.video_close) *(.text.touch_osd) *(.text.osd_wanted) } > S6
+	.t_s1 : { *(.text.housekeeping) *(.text.clock_str) *(.text.now) *(.text.scat) } > S1
+	.t_s2 : { *(.text.video_open) *(.text.read_frame) } > S2
+	.t_s3 : { *(.text.begin_at) *(.text.a_len) } > S3
+	.t_s4 : { *(.text.fill) *(.text.a_read) *(.text.text_w) *(.text.raw_push) } > S4
+	.t_s5 : { *(.text.a_evt) *(.text.player_key) *(.text.play_pos) *(.text.backbuf) } > S5
+	.t_s6 : { *(.text.audio_stop) *(.text.video_close) *(.text.touch_osd) *(.text.osd_wanted) *(.text.lcd_wait) } > S6
+	.t_n1 : { *(.text.ep_count) *(.text.ep_video) *(.text.nap) } > N1
+	.t_n2 : { *(.text.wait_ms) *(.text.show) *(.text.lcd_send) } > N2
+	.t_n3 : { *(.text.a_seek) *(.text.set_volume) } > N3
 	.r_main : {
 		*(.rodata .rodata.*)
+		*(.rodata.str*)
 		*(.data.rel.ro .data.rel.ro.*)
 	} > RODAT
 	.text : {

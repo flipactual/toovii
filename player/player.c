@@ -143,12 +143,14 @@ struct aops {
 	int (*len)(struct ahdl *h);
 };
 
-struct video { char *name; char *title; };
+struct video { char *name; char *title; u8 show; };
 
 struct ctx {
 	u32 magic;
 	volatile u8 kh, kt;
 	u32 kq[16];
+	u32 lastk;              /* TEST: last raw key, shown in the library */
+	u32 vol_ms;             /* when the knob last moved during playback */
 	u8 *fb[2];
 	u8 back;
 	u8 dma;
@@ -161,8 +163,12 @@ struct ctx {
 	char *lib;
 	struct video v[MAX_VIDEOS];
 	s32 nv;
-	s32 sel;
+	char *shows[MAX_VIDEOS];  /* show names, in order of first appearance */
+	s32 ns;
+	s32 shw;                  /* the show on the shelf */
+	s32 sel;                  /* the episode within it */
 	s32 top;
+	u32 vol_until;            /* the menu shows the volume until then */
 	/* playback */
 	void *vf;
 	struct tvv hd;
@@ -286,8 +292,10 @@ static s32 text(u8 *fb, s32 x, s32 y, const char *s, u16 col, s32 sc, s32 maxw)
 		s32 cx, cy;
 		if (ch >= 'a' && ch <= 'z')
 			ch -= 32;
-		if (ch > 127)
+		if (ch >= 4 && (ch < 32 || ch >= 96))
 			ch = ' ';
+		if (ch >= 32)
+			ch -= 28;           /* font5x7 holds 0..3, then 32..95 */
 		if (maxw && x + 6 * sc - x0 > maxw)
 			break;
 		g = font5x7 + ch * 5;
@@ -405,6 +413,7 @@ static s32 next_action(struct ctx *c)
 		s32 a;
 		c->kt = (c->kt + 1) & 15;
 		a = key_action(k);
+		c->lastk = k | 0x80000000;
 		if (a == A_POWER) {
 			/* the hold that switched the speaker on is not a power-off */
 			if (now() - c->start_ms > 5000)
@@ -575,7 +584,7 @@ static void set_volume(struct ctx *c, s32 v)
 	if (v < 0) v = 0;
 	if (v > VOL_MAX) v = VOL_MAX;
 	c->vol = v;
-	app_audio_set_volume(1, v, 1);
+	app_audio_set_volume(1, v, 0);
 }
 
 /* ---------- library ---------- */
@@ -588,13 +597,26 @@ static void lib_free(struct ctx *c)
 	c->nv = 0;
 }
 
-/* Returns -1 when there is no card (or no VIDEOS/LIBRARY.TXT), else the count. */
+static int video_open(struct ctx *c, s32 i);
+static void video_close(struct ctx *c);
+static int read_frame(struct ctx *c, s32 f, u8 *buf);
+
+static s32 same(const char *a, const char *b)
+{
+	while (*a && *a == *b)
+		a++, b++;
+	return *a == *b;
+}
+
+/* Returns -1 when there is no card (or no VIDEOS/LIBRARY.TXT), else the count.
+ * Lines are NAME|SHOW|EPISODE, or NAME|TITLE for a one-video show. */
 static s32 lib_load(struct ctx *c)
 {
 	void *f;
-	s32 n, i;
+	s32 n, i, k;
 	char *p, *end;
 	lib_free(c);
+	c->ns = 0;
 	f = fopen(DIR "LIBRARY.TXT", "r");
 	if (!f)
 		return -1;
@@ -612,10 +634,14 @@ static s32 lib_load(struct ctx *c)
 	end = c->lib + n;
 	i = 0;
 	while (p < end && i < MAX_VIDEOS) {
-		char *line = p, *bar = 0;
+		char *line = p, *bar = 0, *bar2 = 0, *show;
 		while (p < end && *p != '\n' && *p != '\r') {
-			if (*p == '|' && !bar)
-				bar = p;
+			if (*p == '|') {
+				if (!bar)
+					bar = p;
+				else if (!bar2)
+					bar2 = p;
+			}
 			p++;
 		}
 		while (p < end && (*p == '\n' || *p == '\r'))
@@ -623,49 +649,136 @@ static s32 lib_load(struct ctx *c)
 		if (*line == '#' || !bar || bar == line)
 			continue;
 		*bar = 0;
+		if (bar2)
+			*bar2 = 0;
 		c->v[i].name = line;
-		c->v[i].title = bar[1] ? bar + 1 : line;
+		show = bar[1] ? bar + 1 : line;
+		c->v[i].title = bar2 && bar2[1] ? bar2 + 1 : show;
+		for (k = 0; k < c->ns && !same(c->shows[k], show); k++)
+			;
+		if (k == c->ns)
+			c->shows[c->ns++] = show;
+		c->v[i].show = (u8)k;
 		i++;
 	}
 	c->nv = i;
-	if (c->sel >= i)
-		c->sel = i ? i - 1 : 0;
+	if (c->shw >= c->ns)
+		c->shw = 0;
 	return i;
 }
 
-#define ROWS 8
+/* Episodes of the show on the shelf: how many, and which video the k-th is. */
+static s32 ep_count(struct ctx *c)
+{
+	s32 i, n = 0;
+	for (i = 0; i < c->nv; i++)
+		n += c->v[i].show == c->shw;
+	return n;
+}
+
+static s32 ep_video(struct ctx *c, s32 k)
+{
+	s32 i;
+	for (i = 0; i < c->nv; i++)
+		if (c->v[i].show == c->shw && k-- == 0)
+			return i;
+	return 0;
+}
+
+#define ROWS 7
 #define ROW_H 14
 #define LIST_Y 16
 
-static void draw_library(struct ctx *c)
+/* Header bar: a title on the left, the volume (while it changes) or a
+ * position on the right; a test readout of the last key bottom right. */
+static void header(struct ctx *c, u8 *fb, const char *title, s32 pos, s32 n)
+{
+	char t[16], *e;
+	fill(fb, 0, 0, W, 13, C_BAR);
+	text(fb, 4, 3, title, C_ACCENT, 1, W - 40);
+	if ((s32)(c->vol_until - now()) > 0) {
+		e = scat(t, "VOL ");
+		num(e, c->vol, 1);
+	} else {
+		e = num(t, pos + 1, 1);
+		*e++ = '/';
+		num(e, n, 1);
+	}
+	text(fb, W - 4 - text_w(t, 1), 3, t, C_GREY, 1, 0);
+	if (c->lastk) {             /* TEST: which key the speaker reported */
+		u32 k = c->lastk, ty = (k >> 16) & 0x7f, ev = (k >> 8) & 0xff;
+		t[0] = ty < 7 ? "IA????R"[ty] : '?';
+		t[1] = '0' + (k & 0xff) % 10;
+		t[2] = ' ';
+		t[3] = ev < 6 ? "CLHUDT"[ev] : '?';
+		t[4] = 0;
+		text(fb, W - 4 - text_w(t, 1), H - 9, t, C_DIM, 1, 0);
+	}
+}
+
+/* The shelf: one show at a time, a still from its first episode, the shows
+ * either side hinted at the edges. */
+static void draw_shelf(struct ctx *c)
 {
 	u8 *fb = backbuf(c);
+	u16 *px = (u16 *)fb;
 	char t[16], *e;
-	s32 i;
+	s32 x, y, n = ep_count(c), ok = 0;
+	if (video_open(c, ep_video(c, 0))) {
+		ok = read_frame(c, (s32)c->hd.nframes / 8, fb);
+		video_close(c);
+	}
+	if (ok) {
+		/* halve it in place to 80x64, then move it to (40,18) */
+		for (y = 0; y < 64; y++)
+			for (x = 0; x < 80; x++)
+				px[y * W + x] = px[y * 2 * W + x * 2];
+		for (y = 63; y >= 0; y--)
+			for (x = 79; x >= 0; x--)
+				px[(y + 18) * W + x + 40] = px[y * W + x];
+	}
+	fill(fb, 0, 0, W, 18, C_BLACK);
+	fill(fb, 0, 82, W, H - 82, C_BLACK);
+	fill(fb, 0, 18, 40, 64, C_BLACK);
+	fill(fb, 120, 18, 40, 64, C_BLACK);
+	if (!ok)
+		fill(fb, 40, 18, 80, 64, C_BAR);
+	if (c->ns > 1) {            /* the neighbours, as edges of cards */
+		fill(fb, 6, 26, 26, 48, C_DIM);
+		fill(fb, 128, 26, 26, 48, C_DIM);
+	}
+	header(c, fb, "SHOWS", c->shw, c->ns);
+	x = text_w(c->shows[c->shw], 1);
+	text(fb, x > W - 8 ? 4 : (W - x) / 2, 88, c->shows[c->shw], C_WHITE, 1, W - 8);
+	e = num(t, n, 1);
+	scat(e, n == 1 ? " VIDEO" : " EPISODES");
+	center(fb, 102, t, C_GREY, 1);
+	show(c);
+}
+
+static void draw_list(struct ctx *c)
+{
+	u8 *fb = backbuf(c);
+	s32 i, n = ep_count(c);
 	if (c->sel < c->top)
 		c->top = c->sel;
 	if (c->sel >= c->top + ROWS)
 		c->top = c->sel - ROWS + 1;
 	fill(fb, 0, 0, W, H, C_BLACK);
-	fill(fb, 0, 0, W, 13, C_BAR);
-	text(fb, 4, 3, "VIDEOS", C_ACCENT, 1, 0);
-	e = num(t, c->sel + 1, 1);
-	*e++ = '/';
-	num(e, c->nv, 1);
-	text(fb, W - 4 - text_w(t, 1), 3, t, C_GREY, 1, 0);
-	for (i = 0; i < ROWS && c->top + i < c->nv; i++) {
+	header(c, fb, c->shows[c->shw], c->sel, n);
+	for (i = 0; i < ROWS && c->top + i < n; i++) {
 		s32 k = c->top + i, y = LIST_Y + i * ROW_H;
 		u16 fg = C_GREY;
 		if (k == c->sel) {
 			fill(fb, 0, y, W, ROW_H - 1, C_SEL);
 			fg = C_WHITE;
 		}
-		text(fb, 5, y + 3, c->v[k].title, fg, 1, W - 10);
+		text(fb, 5, y + 3, c->v[ep_video(c, k)].title, fg, 1, W - 10);
 	}
-	if (c->nv > ROWS) {         /* scroll bar */
-		s32 bh = (H - LIST_Y) * ROWS / c->nv, by;
+	if (n > ROWS) {             /* scroll bar */
+		s32 bh = (ROWS * ROW_H) * ROWS / n, by;
 		if (bh < 6) bh = 6;
-		by = LIST_Y + (H - LIST_Y - bh) * c->top / (c->nv - ROWS);
+		by = LIST_Y + (ROWS * ROW_H - bh) * c->top / (n - ROWS);
 		fill(fb, W - 2, by, 2, bh, C_DIM);
 	}
 	show(c);
@@ -842,6 +955,9 @@ static s32 play(struct ctx *c, s32 i)
 			case A_VOLUP:
 			case A_VOLDN:
 				set_volume(c, c->vol + (a == A_VOLUP ? 1 : -1));
+				/* the playing stream keeps the level it opened with:
+				 * reopen it once the knob settles */
+				c->vol_ms = now() | 1;
 				touch_osd(c);
 				last = -1;
 				break;
@@ -865,6 +981,11 @@ static s32 play(struct ctx *c, s32 i)
 				video_close(c);
 				return P_LIBRARY;
 			}
+		}
+		if (c->vol_ms && now() - c->vol_ms > 400) {
+			c->vol_ms = 0;
+			if (!c->paused && c->afd)
+				begin_at(c, play_pos(c));
 		}
 		pos = play_pos(c);
 		f = frame_at(c, pos);
@@ -909,14 +1030,53 @@ static void power_off(struct ctx *c)
 
 /* ---------- main ---------- */
 
+/* Plays episode k of the show on the shelf, then the ones after it. */
+static void play_from(struct ctx *c, s32 k)
+{
+	s32 r, n = ep_count(c);
+	for (;;) {
+		c->sel = k;
+		r = play(c, ep_video(c, k));
+		if (r == P_ERROR) {
+			message(c, "CAN'T PLAY", c->v[ep_video(c, k)].title, "IS IT ON THE CARD?");
+			wait_ms(c, 2500);
+			lib_load(c);
+			return;
+		}
+		if (r == P_LIBRARY)
+			return;
+		if (r == P_PREV)
+			k = k > 0 ? k - 1 : 0;
+		else if (k + 1 < n)
+			k++;
+		else
+			return;         /* the end of the show */
+	}
+}
+
+/* Shows on a shelf (left/right), then a show's episodes (up/down). */
 static void library(struct ctx *c)
 {
-	s32 a, r, i;
-	u32 poll = now();
-	draw_library(c);
+	s32 a, n, list = 0, redraw = 1;
+	u32 poll = now(), before;
+	c->sel = 0;
 	for (;;) {
 		housekeeping(c);
+		if (c->vol_until && (s32)(c->vol_until - now()) <= 0) {
+			c->vol_until = 0;
+			redraw = 1;
+		}
+		if (redraw) {
+			if (list)
+				draw_list(c);
+			else
+				draw_shelf(c);
+			redraw = 0;
+		}
+		before = c->lastk;
 		a = next_action(c);
+		if (c->lastk != before)
+			redraw = 1;
 		if (a == A_NONE) {
 			/* notice a card being taken out */
 			if (now() - poll > 2000) {
@@ -929,40 +1089,50 @@ static void library(struct ctx *c)
 			nap();
 			continue;
 		}
-		switch (a) {
-		case A_UP: case A_PREV: case A_VOLDN:
-			if (c->sel > 0) c->sel--;
-			break;
-		case A_DOWN: case A_NEXT: case A_VOLUP:
-			if (c->sel < c->nv - 1) c->sel++;
-			break;
-		case A_LEFT:            /* nothing to go back to from the library */
-			break;
-		case A_OK: case A_RIGHT:
-			i = c->sel;
-			for (;;) {
-				r = play(c, i);
-				if (r == P_ERROR) {
-					message(c, "CAN'T PLAY", c->v[i].name, "IS IT ON THE CARD?");
-					wait_ms(c, 2500);
-					if (lib_load(c) <= 0)
-						return;
-					break;
-				}
-				if (r == P_LIBRARY)
-					break;
-				if (r == P_PREV)
-					i = i > 0 ? i - 1 : 0;
-				else if (i + 1 < c->nv)
-					i++;
-				else
-					break;      /* end of the library */
-				c->sel = i;
-			}
-			c->sel = i < c->nv ? i : 0;
-			break;
+		c->lastk &= 0x7fffffff;     /* the same key again redraws too */
+		redraw = 1;
+		n = ep_count(c);
+		if (a == A_VOLUP || a == A_VOLDN) {
+			set_volume(c, c->vol + (a == A_VOLUP ? 1 : -1));
+			c->vol_until = now() + 1500;
+			continue;
 		}
-		draw_library(c);
+		if (!list) {
+			switch (a) {
+			case A_LEFT: case A_PREV:
+				c->shw = (c->shw + c->ns - 1) % c->ns;
+				break;
+			case A_RIGHT: case A_NEXT:
+				c->shw = (c->shw + 1) % c->ns;
+				break;
+			case A_OK: case A_DOWN:
+				if (n == 1) {
+					play_from(c, 0);
+				} else {
+					list = 1;
+					c->sel = 0;
+					c->top = 0;
+				}
+				break;
+			}
+		} else {
+			switch (a) {
+			case A_UP: case A_PREV:
+				c->sel = (c->sel + n - 1) % n;
+				break;
+			case A_DOWN: case A_NEXT:
+				c->sel = (c->sel + 1) % n;
+				break;
+			case A_OK: case A_RIGHT:
+				play_from(c, c->sel);
+				break;
+			case A_LEFT: case A_BACK:
+				list = 0;
+				break;
+			}
+		}
+		if (c->nv <= 0)
+			return;
 	}
 }
 
@@ -987,21 +1157,6 @@ static void *alloc(u32 n)
  * sent straight to the panel from the stack, so they show even when no
  * frame buffer exists. A run on the speaker then shows how far start-up got.
  */
-static void mark(s32 k)
-{
-	static const u16 col[4] = { BE(RGB(255, 40, 40)), BE(RGB(40, 220, 60)),
-	                            BE(RGB(60, 120, 255)), BE(RGB(255, 220, 40)) };
-	u16 px[8 * 8];
-	s32 i, x = 2 + k * 10;
-	for (i = 0; i < 64; i++)
-		px[i] = col[k & 3];
-	imd_wait();
-	imd_area(x, x + 7, 2, 9);
-	imd_draw(px);
-	imd_wait();
-	os_time_dly(30);
-}
-
 void player_main(void *arg)
 {
 	u8 *sb = SCREEN_BUF;
@@ -1009,14 +1164,12 @@ void player_main(void *arg)
 	s32 n;
 	u32 since, bl;
 	(void)arg;
-	mark(0);
 	/* First thing on screen, before any allocation can fail. */
 	if (sb) {
 		fill(sb, 0, 0, W, H, C_BLACK);
 		center(sb, 40, "TOOVII", C_WHITE, 2);
 		raw_push(sb);
 	}
-	mark(1);
 	/* Divoom's display code, now switched off, used to set the backlight
 	 * level; backlight_on alone re-applies a level that was never set. */
 	backlight_on();
@@ -1024,7 +1177,6 @@ void player_main(void *arg)
 	if (bl < 10 || bl > 100)
 		bl = 60;
 	set_brightness(bl);
-	mark(2);
 	c = zalloc(sizeof(struct ctx));
 	if (!c) {
 		c = alloc(sizeof(struct ctx));
@@ -1039,7 +1191,6 @@ void player_main(void *arg)
 		for (;;)
 			nap();
 	}
-	mark(3);
 	c->magic = MAGIC;
 	c->bright = bl;
 	c->fb[0] = sb;
@@ -1055,12 +1206,10 @@ void player_main(void *arg)
 		n = VOL_START;
 	set_volume(c, n);
 	CTX_SLOT = c;
-	mark(c->fb[0] ? 4 : 8);
 	if (!c->fb[0])
 		for (;;)
 			nap();
 	power_on_pic_over();    /* let Divoom's main task finish booting */
-	mark(5);
 	since = now();
 	for (;;) {
 		n = lib_load(c);
