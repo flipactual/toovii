@@ -37,6 +37,10 @@ s32 app_audio_get_volume(u8 state);
 void lcd_cmd(u8 c);
 void lcd_data(u8 d);
 volatile u32 *gpio_out_reg(u32 gpio);
+/* Divoom's LCD driver ("imd"), as its ui task uses it on a normal boot */
+void imd_wait(void);                              /* until the last frame is sent */
+void imd_area(u32 x0, u32 x1, u32 y0, u32 y1);    /* window for the next draw */
+void imd_draw(void *buf);                         /* starts sending; returns at once */
 void lcd_dma_send(void *buf, u32 len);
 int lcd_dma_done(void);
 void lcd_dma_clear(void);
@@ -57,8 +61,10 @@ void set_brightness(u32 percent);
 u8 saved_brightness(void);
 /* The screen task's own frame buffer (Divoom's init allocates it, 41088 bytes,
  * and sends it once before the task starts): [[0x124F70 + 1080] + 0]. */
-#define SCREEN_OBJ (*(u8 ***)(0x124F70 + 1080))
-#define SCREEN_BUF (SCREEN_OBJ ? *SCREEN_OBJ : (u8 *)0)
+/* The ui task's two 160x128 LVGL draw buffers (set up at 0x605cf1a). LVGL
+ * never runs once the player has taken over its task, so they are ours. */
+#define SCREEN_BUF ((u8 *)0x10FB86)
+#define SCREEN_BUF2 ((u8 *)0x119B86)
 #define CTX_SLOT (*(struct ctx *volatile *)0x1252D0)
 /* Backlight level set_brightness last applied (percent). */
 #define BL_LEVEL (*(volatile u32 *)(0x10B100 + 32))
@@ -209,28 +215,18 @@ static void zero(void *p, u32 n)
 
 static void lcd_wait(struct ctx *c)
 {
-	u32 t;
 	if (!c->dma)
 		return;
-	t = now();
-	while (!lcd_dma_done() && now() - t < 60)
-		;
-	lcd_dma_clear();
-	lcd_cs(1);
+	imd_wait();
 	c->dma = 0;
 }
 
-/* Window 0..159 x 0..127, then the frame by DMA; the caller waits for the last one. */
+/* Whole screen, then the frame; the caller waits for the last one. */
 static void lcd_send(u8 *buf)
 {
-	lcd_cs(0);
-	lcd_cmd(0x2A);          /* columns 0..159 */
-	lcd_data(0); lcd_data(0); lcd_data(0); lcd_data(W - 1);
-	lcd_cmd(0x2B);          /* rows 0..127 */
-	lcd_data(0); lcd_data(0); lcd_data(0); lcd_data(H - 1);
-	lcd_cmd(0x2C);
-	*gpio_out_reg(6) |= 0x40;   /* DC high: pixel data */
-	lcd_dma_send(buf, FRAME);
+	imd_wait();
+	imd_area(0, W - 1, 0, H - 1);
+	imd_draw(buf);
 }
 
 static void lcd_push(struct ctx *c, u8 *buf)
@@ -953,11 +949,6 @@ static void library(struct ctx *c)
 /* Sends one frame without the player's state: used before it exists. */
 static void raw_push(u8 *buf)
 {
-	u32 t = now();
-	while (!lcd_dma_done() && now() - t < 60)
-		;
-	lcd_dma_clear();
-	lcd_cs(1);
 	lcd_send(buf);
 }
 
@@ -982,27 +973,12 @@ static void mark(s32 k)
 	                            BE(RGB(60, 120, 255)), BE(RGB(255, 220, 40)) };
 	u16 px[8 * 8];
 	s32 i, x = 2 + k * 10;
-	u32 t;
 	for (i = 0; i < 64; i++)
 		px[i] = col[k & 3];
-	t = now();
-	while (!lcd_dma_done() && now() - t < 60)
-		;
-	lcd_dma_clear();
-	lcd_cs(1);
-	lcd_cs(0);
-	lcd_cmd(0x2A);
-	lcd_data(0); lcd_data(x); lcd_data(0); lcd_data(x + 7);
-	lcd_cmd(0x2B);
-	lcd_data(0); lcd_data(2); lcd_data(0); lcd_data(9);
-	lcd_cmd(0x2C);
-	*gpio_out_reg(6) |= 0x40;
-	lcd_dma_send((u8 *)px, sizeof(px));
-	t = now();
-	while (!lcd_dma_done() && now() - t < 60)
-		;
-	lcd_dma_clear();
-	lcd_cs(1);
+	imd_wait();
+	imd_area(x, x + 7, 2, 9);
+	imd_draw(px);
+	imd_wait();
 	os_time_dly(30);
 }
 
@@ -1013,14 +989,6 @@ void player_main(void *arg)
 	s32 n;
 	u32 since, bl;
 	(void)arg;
-	/* wake the panel in case it is asleep or off: harmless when it is on */
-	lcd_cs(0);
-	lcd_cmd(0x11);
-	lcd_cs(1);
-	os_time_dly(12);
-	lcd_cs(0);
-	lcd_cmd(0x29);
-	lcd_cs(1);
 	mark(0);
 	/* First thing on screen, before any allocation can fail. */
 	if (sb) {
@@ -1055,11 +1023,7 @@ void player_main(void *arg)
 	c->magic = MAGIC;
 	c->bright = bl;
 	c->fb[0] = sb;
-	c->fb[1] = alloc(FRAME);
-	if (!c->fb[0]) {
-		c->fb[0] = c->fb[1];
-		c->fb[1] = alloc(FRAME);
-	}
+	c->fb[1] = SCREEN_BUF2;
 	c->dma = 1;             /* the splash above may still be sending */
 	c->start_ms = now();
 	c->house_ms = c->start_ms;

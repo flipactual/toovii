@@ -32,6 +32,9 @@ divoom_key_remap = 0x6000dee;
 divoom_malloc = 0x600139c;     /* Divoom allocator, type 2 heap: (size, func, line) */
 set_brightness = 0x6000f1a;    /* backlight PWM, percent; applies once backlight_on has set its flag */
 saved_brightness = 0x6077164;  /* Divoom setting: screen brightness */
+imd_wait = 0x6002a98;          /* Divoom LCD driver (normal boot): wait until idle */
+imd_area = 0x600332a;          /* (x0, x1, y0, y1) */
+imd_draw = 0x60031f8;          /* (buf): starts the transfer */
 key_resume = 0x60016c0;
 key_skip = 0x6001700;
 

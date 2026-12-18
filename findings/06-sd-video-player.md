@@ -109,3 +109,9 @@ reader at 16 KB/s). It checks the library, playback timing (picture within
 - Run 6 (p9, current commit): the start-up marks (SLPOUT/DISPON, then an 8x8 square per step, drawn first thing in player_main) never appear. White screen throughout, so player_main never ran.
 - Contradiction under investigation: 0x6097dfa (dm_lcd_queue task entry, its only reference is the immediate at 0x604db26) holds `goto player_main` (checked by disassembling the image), yet the pop-up seen in run 5 can only be drawn through 0x602c1d2, which is called only from boot (0x604db1e) and from the queue task body (0x6098086). In the earlier p6 build, with the same four patches and the player at 0x606c870, the TOOVII splash did appear.
 - Patches: 0x6049a22 `r0 = 0; rts` (display state machine), 0x6097dfa `goto player_main`, 0x60b2b76 stack 0x100 -> 0x300, 0x60016ba `goto key_hook`.
+
+### Cause found (Fable review, checked): the wrong task was hooked
+
+dm_lcd_queue (0x6097dfa) is only created in boot mode 2, the factory test mode ("enter product test!", AD key 5 held at power-on; 0x6022a4e, branch at 0x604c454). On a normal boot, 0x6022ae8 creates the `ui` task instead (lvgl_task, entry 0x605ccf4, created at 0x6022b0a). It drives the panel through its own LCD driver ("imd": ops table at 0x61af570; wait 0x6002a98, set area 0x600332a(x0, x1, y0, y1), draw 0x60031f8(buf)), and uses two 160x128 LVGL buffers at 0x10FB86 and 0x119B86. The p6 splash was most likely a mode-2 boot.
+
+p10: the dm_lcd_queue and stack patches are gone. 0x605cf8a (just after lvgl_task has initialised the LCD driver and set it on) now does `goto player_main`, so the ui task becomes the player and LVGL never starts. The player draws through the imd driver into the two LVGL buffers.

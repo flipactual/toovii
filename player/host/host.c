@@ -21,7 +21,7 @@ typedef unsigned int u32;
 typedef int s32;
 
 struct ctx *host_ctx;
-u8 *host_sbuf;
+u8 *host_sbuf, *host_sbuf2;
 u32 host_bl;
 void set_brightness(u32 p) { host_bl = p; printf("brightness %u\n", p); }
 u8 saved_brightness(void) { return 0; }
@@ -119,6 +119,29 @@ void lcd_dma_send(void *buf, u32 len)
 		printf(" audio=%u", ((u32 *)((char *)h + sizeof(void *)))[2] / 384 * 24 - 60);
 	}
 	printf("\n");
+}
+
+static u32 area_px;
+void imd_wait(void) { if (now_us < dma_end) now_us = dma_end; }
+void imd_area(u32 x0, u32 x1, u32 y0, u32 y1) { area_px = (x1 - x0 + 1) * (y1 - y0 + 1); }
+void imd_draw(void *buf)
+{
+	if (now_us < dma_end) {
+		printf("PUSH WHILE BUSY\n");
+		exit(1);
+	}
+	if (area_px == 64) {        /* start-up mark */
+		dma_end = now_us + 200;
+		return;
+	}
+	if (area_px != sizeof screen / 2) {
+		printf("BAD PUSH\n");
+		exit(1);
+	}
+	win_ok = 1;
+	gpio = 0x40;
+	dma_end = 0;
+	lcd_dma_send(buf, sizeof screen);
 }
 
 static void save(const char *name)
@@ -267,6 +290,7 @@ int main(int argc, char **argv)
 	}
 	host_idle = idle_state;
 	host_sbuf = calloc(1, 41088);
+	host_sbuf2 = calloc(1, 41088);
 	player_main(0);
 	return 0;
 }
