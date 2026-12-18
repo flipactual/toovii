@@ -150,7 +150,6 @@ struct ctx {
 	volatile u8 kh, kt;
 	u32 kq[16];
 	u32 lastk;              /* TEST: last raw key, shown in the library */
-	u32 vol_ms;             /* when the knob last moved during playback */
 	u8 *fb[2];
 	u8 back;
 	u8 dma;
@@ -584,7 +583,10 @@ static void set_volume(struct ctx *c, s32 v)
 	if (v < 0) v = 0;
 	if (v > VOL_MAX) v = VOL_MAX;
 	c->vol = v;
-	app_audio_set_volume(1, v, 0);
+	/* The player's sound is a file decoder (audio_dec_file_app, 0x6199ecc)
+	 * whose digital-volume node is named "tone_tone", so it follows the
+	 * tone level (state 3, name "tone" at 0x6022300), not the music one. */
+	app_audio_set_volume(3, v, 0);
 }
 
 /* ---------- library ---------- */
@@ -940,10 +942,10 @@ static s32 play(struct ctx *c, s32 i)
 				s32 p = (s32)play_pos(c) + (a == A_LEFT ? -10000 : 10000);
 				if (p < 0)
 					p = 0;
-				if ((u32)p >= c->hd.duration_ms) {
-					video_close(c);
-					return P_NEXT;
-				}
+				/* past the end: the last second, which then runs on
+				 * into the next episode */
+				if ((u32)p + 1000 > c->hd.duration_ms)
+					p = c->hd.duration_ms > 1000 ? c->hd.duration_ms - 1000 : 0;
 				if (c->paused)
 					c->pause_pos = p;
 				else
@@ -955,9 +957,6 @@ static s32 play(struct ctx *c, s32 i)
 			case A_VOLUP:
 			case A_VOLDN:
 				set_volume(c, c->vol + (a == A_VOLUP ? 1 : -1));
-				/* the playing stream keeps the level it opened with:
-				 * reopen it once the knob settles */
-				c->vol_ms = now() | 1;
 				touch_osd(c);
 				last = -1;
 				break;
@@ -981,11 +980,6 @@ static s32 play(struct ctx *c, s32 i)
 				video_close(c);
 				return P_LIBRARY;
 			}
-		}
-		if (c->vol_ms && now() - c->vol_ms > 400) {
-			c->vol_ms = 0;
-			if (!c->paused && c->afd)
-				begin_at(c, play_pos(c));
 		}
 		pos = play_pos(c);
 		f = frame_at(c, pos);
@@ -1105,7 +1099,7 @@ static void library(struct ctx *c)
 			case A_RIGHT: case A_NEXT:
 				c->shw = (c->shw + 1) % c->ns;
 				break;
-			case A_OK: case A_DOWN:
+			case A_OK:
 				if (n == 1) {
 					play_from(c, 0);
 				} else {
@@ -1201,7 +1195,7 @@ void player_main(void *arg)
 	c->bt_ms = c->start_ms;
 	/* Start quiet: the knob level from last time, but never above a quarter
 	 * of full volume, so a loud setting never greets you at power-on. */
-	n = app_audio_get_volume(1);
+	n = app_audio_get_volume(3);
 	if (n < 0 || n > VOL_START)
 		n = VOL_START;
 	set_volume(c, n);
