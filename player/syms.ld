@@ -35,6 +35,8 @@ saved_brightness = 0x6077164;  /* Divoom setting: screen brightness */
 imd_wait = 0x6002a98;          /* Divoom LCD driver (normal boot): wait until idle */
 imd_area = 0x600332a;          /* (x0, x1, y0, y1) */
 imd_draw = 0x60031f8;          /* (buf): starts the transfer */
+wdt_clear = 0x6001824;         /* unlock 0xF2A804, set bit 16 of 0xF2A800 */
+os_taskq_accept = 0x13906e;    /* (argc, argv) non-blocking; 13 = got one */
 key_resume = 0x60016c0;
 key_skip = 0x6001700;
 

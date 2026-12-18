@@ -122,6 +122,8 @@ void lcd_dma_send(void *buf, u32 len)
 }
 
 static u32 area_px;
+void wdt_clear(void) {}
+int os_taskq_accept(int argc, u32 *argv) { (void)argc; (void)argv; return 0; }
 void imd_wait(void) { if (now_us < dma_end) now_us = dma_end; }
 void imd_area(u32 x0, u32 x1, u32 y0, u32 y1) { area_px = (x1 - x0 + 1) * (y1 - y0 + 1); }
 void imd_draw(void *buf)

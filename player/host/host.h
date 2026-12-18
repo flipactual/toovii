@@ -44,6 +44,8 @@ extern u8 *host_sbuf2;
 void imd_wait(void);
 void imd_area(u32 x0, u32 x1, u32 y0, u32 y1);
 void imd_draw(void *buf);
+void wdt_clear(void);
+int os_taskq_accept(int argc, u32 *argv);
 extern struct ctx *host_ctx;
 extern u32 *host_idle;
 #define CTX_SLOT host_ctx

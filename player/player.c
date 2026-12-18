@@ -41,6 +41,9 @@ volatile u32 *gpio_out_reg(u32 gpio);
 void imd_wait(void);                              /* until the last frame is sent */
 void imd_area(u32 x0, u32 x1, u32 y0, u32 y1);    /* window for the next draw */
 void imd_draw(void *buf);                         /* starts sending; returns at once */
+/* What LVGL's task loop did besides drawing, which the player must now do */
+void wdt_clear(void);                             /* feeds the hardware watchdog */
+int os_taskq_accept(int argc, u32 *argv);         /* 13 when a message was taken */
 void lcd_dma_send(void *buf, u32 len);
 int lcd_dma_done(void);
 void lcd_dma_clear(void);
@@ -91,6 +94,7 @@ u8 saved_brightness(void);
 #define CHUNK 4096
 #define DIR "storage/sd1/C/VIDEOS/"
 #define VOL_MAX 16
+#define VOL_START (VOL_MAX / 4)   /* highest level at power-on */
 #define OSD_MS 2500
 
 /* RGB565, stored big-endian: the panel takes the high byte first. */
@@ -179,7 +183,15 @@ struct ctx {
 };
 
 static u32 now(void) { return timer_get_ms(); }
-static void nap(void) { os_time_dly(1); }
+/* The ui task fed the watchdog on every pass of its loop; nothing else feeds
+ * it often enough once LVGL is gone, so the player feeds it whenever it waits
+ * and on every pass of its loops (housekeeping). Missing this reset the
+ * speaker a few seconds into each video. */
+static void nap(void)
+{
+	wdt_clear();
+	os_time_dly(1);
+}
 
 static void sleep_ms(u32 ms)
 {
@@ -415,6 +427,12 @@ static void housekeeping(struct ctx *c)
 {
 	u32 t = now();
 	u32 up = t - c->start_ms;
+	u32 msg[32];
+	wdt_clear();
+	/* Divoom still posts UI updates to this task's queue: take them so the
+	 * queue never fills and blocks whoever posts. */
+	while (os_taskq_accept(32, msg) == 13)
+		;
 	/* Divoom's main task dims the screen to 0 after boot (its display code,
 	 * switched off, would have turned it back up). Keep it at our level. */
 	if (BL_LEVEL != c->bright) {
@@ -879,9 +897,9 @@ static void power_off(struct ctx *c)
 	video_close(c);
 	message(c, "GOODBYE", 0, 0);
 	lcd_wait(c);
-	divoom_power_off();
-	sleep_ms(3000);
-	soft_poweroff(0);
+	divoom_power_off();         /* Divoom's own power-off, as its menu does */
+	sleep_ms(5000);
+	soft_poweroff(0);           /* only if that did not happen */
 	for (;;)
 		nap();
 }
@@ -1028,9 +1046,12 @@ void player_main(void *arg)
 	c->start_ms = now();
 	c->house_ms = c->start_ms;
 	c->bt_ms = c->start_ms;
-	c->vol = app_audio_get_volume(1);
-	if (c->vol < 0 || c->vol > VOL_MAX)
-		c->vol = 8;
+	/* Start quiet: the knob level from last time, but never above a quarter
+	 * of full volume, so a loud setting never greets you at power-on. */
+	n = app_audio_get_volume(1);
+	if (n < 0 || n > VOL_START)
+		n = VOL_START;
+	set_volume(c, n);
 	CTX_SLOT = c;
 	mark(c->fb[0] ? 4 : 8);
 	if (!c->fb[0])
