@@ -14,9 +14,12 @@ What it changes in app.bin (addresses are virtual, file offset + 0x6000100):
              display state machine can reach (regions below)
   0x6049a22  Divoom's display state machine returns at once: no boot logo,
              clock, menus or pop-ups ("r0 = 0; rts")
-  0x605cf8a  the ui task (lvgl_task, created at 0x6022b0a on a normal boot)
-             goes to player_main once it has set up the LCD driver, instead
-             of starting LVGL
+  0x605cff6  the ui task (lvgl_task, created at 0x6022b0a on a normal boot)
+             goes to player_main once it has set up the LCD driver and its
+             shared objects ([0x125388..0x125390], made by 0x605cbb6), instead
+             of running LVGL
+  0x6049566  returns at once: it queues a job for the ui task and waits for
+             it forever, and the player never runs those jobs
   0x60016ba  the key scanner hands every key event to the player first
 Then it fixes the app and header CRCs and re-encrypts, like Divoom's tools.
 """
@@ -94,7 +97,8 @@ def main():
             sys.exit("code at %#x is not Divoom v316086's: refusing to patch" % lo)
     edits = [(va, bytes(at(va, len(data))), data) for va, data in parts] + [
         (0x6049A22, bytes.fromhex("7e04e29b"), bytes.fromhex("40208000")),
-        (0x605CF8A, bytes.fromhex("d1ec5c02"), goto4(0x605CF8A, syms["player_main"])),
+        (0x605CFF6, bytes.fromhex("52ee58a0"), goto4(0x605CFF6, syms["player_main"])),
+        (0x6049566, bytes.fromhex("7904"), bytes.fromhex("8000")),
         (0x60016BA, bytes.fromhex("6888bfea"), goto4(0x60016BA, syms["key_hook"])),
     ]
     for va, old, new in edits:
