@@ -72,9 +72,9 @@ MEMORY
 SECTIONS
 {
 	.t_pre : { *(.text.message) *(.text.center) } > PRE
-	.t_s1 : { *(.text.housekeeping) *(.text.clock_str) *(.text.now) *(.text.scat) } > S1
-	.t_s2 : { *(.text.video_open) *(.text.read_frame) } > S2
-	.t_s3 : { *(.text.text) *(.text.a_len) } > S3
+	.t_s1 : { *(.text.housekeeping) *(.text.scat) *(.text.skip_to) } > S1
+	.t_s2 : { *(.text.video_open) *(.text.read_frame) *(.text.now) } > S2
+	.t_s3 : { *(.text.text) *(.text.a_len) *(.text.knob) } > S3
 	.t_s4 : { *(.text.fill) *(.text.a_read) *(.text.text_w) *(.text.raw_push) } > S4
 	.t_s5 : { *(.text.player_key) *(.text.play_pos) *(.text.backbuf) *(.text.num) } > S5
 	.t_s6 : { *(.text.audio_stop) *(.text.video_close) *(.text.touch_osd) *(.text.osd_wanted) *(.text.lcd_wait) } > S6
@@ -86,7 +86,7 @@ SECTIONS
 		*(.rodata.str*)
 		*(.data.rel.ro .data.rel.ro.*)
 		. = ALIGN(2);
-		*(.text.a_evt) *(.text.keyv)          /* code: the region has room left over */
+		*(.text.a_evt) *(.text.clock_str)          /* code: the region has room left over */
 	} > RODAT
 	.text : {
 		*(.text.player_main)

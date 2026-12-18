@@ -122,7 +122,7 @@ enum { K_IO = 0, K_AD = 1, K_RDEC = 6 };
 enum { E_CLICK = 0, E_LONG = 1, E_HOLD = 2, E_UP = 3, E_DOUBLE = 4, E_TRIPLE = 5 };
 enum {
 	A_NONE, A_UP, A_DOWN, A_LEFT, A_RIGHT, A_OK, A_BACK,
-	A_NEXT, A_PREV, A_VOLUP, A_VOLDN, A_POWER
+	A_NEXT, A_PREV, A_VOLDN, A_MUTE, A_VOLUP, A_POWER   /* knob(): down, mute, up in a row */
 };
 
 struct key_event { u8 init; u8 type; u16 event; u32 value; };
@@ -173,6 +173,7 @@ struct ctx {
 	u32 bt_ms;
 	u8 bt_n;
 	s32 vol;
+	u8 mute;                /* the knob's press: level 0 until it is pressed or turned */
 	/* library */
 	char *lib;
 	struct video v[MAX_VIDEOS];
@@ -391,7 +392,7 @@ static s32 key_action(u32 k)
 		if (ev == E_LONG)
 			return A_POWER;
 		if (val == 0) {
-			if (ev == E_CLICK) return A_OK;
+			if (ev == E_CLICK) return A_MUTE;   /* the knob's press; opens things in the menus */
 			if (ev == E_DOUBLE) return A_NEXT;
 			if (ev == E_TRIPLE) return A_PREV;
 		} else if (ev == E_CLICK) {
@@ -603,17 +604,20 @@ static u32 audio_start(struct ctx *c, u32 pos_ms)
 		return pos_ms;
 	}
 	c->dvol = d;
-	dvol_set(d, 0xffff, c->vol);
+	dvol_set(d, 0xffff, c->mute ? 0 : c->vol);
 	c->ah.f = FD_FILE(fd);
-	c->ah.base = hd->audio_off;
-	c->ah.size = hd->audio_size;
-	c->ah.pos = idx * hd->afr_bytes;
+	/* The decoder asks for its data by address, counting from 0
+	 * (mp3_input_data, 0x60e90b8, through the seek op), so what it is
+	 * given as the file is the sound from this place on. */
+	c->ah.base = hd->audio_off + idx * hd->afr_bytes;
+	c->ah.size = hd->audio_size - idx * hd->afr_bytes;
+	c->ah.pos = 0;
 	c->ah.fpos = 0xffffffff;
 	c->ah.first_ms = 0;
 	/* find the place now, not in the decoder's first read after the clock
 	 * has started: the sound is at the end of a file that can be over 1 GB */
-	if (!fseek(c->ah.f, c->ah.base + c->ah.pos, 0))
-		c->ah.fpos = c->ah.pos;
+	if (!fseek(c->ah.f, c->ah.base, 0))
+		c->ah.fpos = 0;
 	FD_FLAG(fd) = 1;                          /* Divoom's "music" audio state, not "tone" (0x60593e0) */
 	dec = FD_DEC(fd);
 	DEC_TYPE(dec) = 1;                        /* MP3 */
@@ -641,7 +645,7 @@ static void set_volume(struct ctx *c, s32 v)
 	if (v > VOL_MAX) v = VOL_MAX;
 	c->vol = v;
 	if (c->dvol)
-		dvol_set(c->dvol, 0xffff, v);
+		dvol_set(c->dvol, 0xffff, c->mute ? 0 : v);
 	app_audio_set_volume(1, v, 0);
 }
 
@@ -898,15 +902,6 @@ static int read_frame(struct ctx *c, s32 f, u8 *buf)
 	return 1;
 }
 
-/* TEST: the last key on the bar as four digits: the key queue's count
- * (0 to 15, it wraps), then type, event, value. 5130 is AD (1), click (0),
- * value 3. A key the player ignores shows too. */
-static void __attribute__((noinline)) keyv(struct ctx *c, char *e)
-{
-	u32 k = c->lastk;
-	num(e, c->kt * 1000 + ((k >> 16) & 15) * 100 + ((k >> 8) & 15) * 10 + (k & 15), 4);
-}
-
 static void draw_osd(struct ctx *c, u8 *fb)
 {
 	char t[24], *e;
@@ -919,13 +914,13 @@ static void draw_osd(struct ctx *c, u8 *fb)
 	fill(fb, 4, H - 17, w, 2, C_ACCENT);
 	text(fb, 4, H - 11, c->paused ? "\x02" : "\x01", C_WHITE, 1, 0);
 	e = clock_str(t, pos);
-	/* TEST: the last key in place of the length */
-	*e++ = ' ';
-	keyv(c, e);
+	e = scat(e, " / ");
+	clock_str(e, dur);
 	text(fb, 14, H - 11, t, C_WHITE, 1, 0);
-	if (c->a_err) {
-		x = W - 4 - text_w("NO SOUND", 1);
-		text(fb, x, H - 11, "NO SOUND", C_ACCENT, 1, 0);
+	if (c->a_err || c->mute) {
+		const char *m = c->a_err ? "NO SOUND" : "MUTE";
+		x = W - 4 - text_w(m, 1);
+		text(fb, x, H - 11, m, C_ACCENT, 1, 0);
 		return;
 	}
 	e = num(t, c->vol, 1);
@@ -988,6 +983,25 @@ static int video_open(struct ctx *c, s32 i)
 
 enum { P_DONE, P_LIBRARY, P_NEXT, P_PREV, P_ERROR };
 
+/* 10 s either way. With less than 12 s to go, forward is half of what is
+ * left, so a skip always shows and never ends the video (down does that). */
+static u32 __attribute__((noinline)) skip_to(struct ctx *c, s32 a)
+{
+	u32 p = play_pos(c), left = c->hd.duration_ms;
+	left = left > p ? left - p : 0;
+	if (a == A_LEFT)
+		return p > 10000 ? p - 10000 : 0;
+	return p + (left > 12000 ? 10000 : left / 2);
+}
+
+/* The knob while a video plays: its press mutes or unmutes, a turn changes
+ * the level and unmutes. */
+static void __attribute__((noinline)) knob(struct ctx *c, s32 a)
+{
+	c->mute = a == A_MUTE && !c->mute;
+	set_volume(c, c->vol + a - A_MUTE);
+}
+
 static s32 play(struct ctx *c, s32 i)
 {
 	s32 a, f, last = -1;
@@ -1017,15 +1031,7 @@ static s32 play(struct ctx *c, s32 i)
 				break;
 			case A_LEFT:
 			case A_RIGHT: {
-				u32 p = play_pos(c), left = c->hd.duration_ms;
-				left = left > p ? left - p : 0;
-				/* 10 s either way. With less than 12 s to go, forward
-				 * is half of what is left, so a skip always shows and
-				 * never ends the video (down does that). */
-				if (a == A_LEFT)
-					p = p > 10000 ? p - 10000 : 0;
-				else
-					p += left > 12000 ? 10000 : left / 2;
+				u32 p = skip_to(c, a);
 				if (c->paused)
 					c->pause_pos = p;
 				else
@@ -1034,9 +1040,11 @@ static s32 play(struct ctx *c, s32 i)
 				last = -1;
 				break;
 			}
+			case A_MUTE:
 			case A_VOLUP:
 			case A_VOLDN:
-				set_volume(c, c->vol + (a == A_VOLUP ? 1 : -1));
+				/* a turn of the knob also ends the mute */
+				knob(c, a);
 				touch_osd(c);
 				last = -1;
 				break;
@@ -1054,6 +1062,9 @@ static s32 play(struct ctx *c, s32 i)
 				return P_PREV;
 			case A_DOWN:
 			case A_NEXT:
+				/* nothing after the last episode: stay in this one */
+				if (c->sel + 1 >= ep_count(c))
+					break;
 				video_close(c);
 				return P_NEXT;
 			case A_BACK:
@@ -1179,7 +1190,7 @@ static void library(struct ctx *c)
 			case A_RIGHT: case A_NEXT:
 				c->shw = (c->shw + 1) % c->ns;
 				break;
-			case A_OK:
+			case A_OK: case A_MUTE:
 				if (n == 1) {
 					play_from(c, 0);
 				} else {
@@ -1197,7 +1208,7 @@ static void library(struct ctx *c)
 			case A_DOWN: case A_NEXT:
 				c->sel = (c->sel + 1) % n;
 				break;
-			case A_OK: case A_RIGHT:
+			case A_OK: case A_MUTE: case A_RIGHT:
 				play_from(c, c->sel);
 				break;
 			case A_LEFT: case A_BACK:

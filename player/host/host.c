@@ -129,6 +129,8 @@ void *zalloc(u32 n) { return calloc(1, n); }
 void *h_malloc(u32 n) { return malloc(n); }
 void h_free(void *p) { free(p); }
 
+static u32 a_heard;      /* bytes into the sound of the block the decoder read last */
+
 /* ---- screen ---- */
 static int win_ok;
 static u32 gpio;
@@ -160,7 +162,8 @@ void lcd_dma_send(void *buf, u32 len)
 	if (active) {
 		u32 *h = active->dec->hdl;
 		/* sound heard now = bytes read, less ~60 ms the decoder holds */
-		printf(" audio=%u", ((u32 *)((char *)h + sizeof(void *)))[2] / 384 * 24 - 60);
+		(void)h;
+		printf(" audio=%u", a_heard / 384 * 24 - 60);
 		printf(" gain=%u", heard());
 	}
 	printf("\n");
@@ -345,7 +348,7 @@ int file_app_open(void *p)
 	evt(fd, 5, 0);
 	active = fd;
 	a_start = now_us;
-	a_bytes = 0;
+	a_bytes = 0; a_heard = 0;
 	printf("audio open t=%llu gain=%u\n", now_us / 1000, heard());
 	evt(fd, 6, 0);
 	return 1;
@@ -387,7 +390,22 @@ static void audio_tick(void)
 	evt = (int (*)(void *, int, int *))active->dec->evt;
 	/* 16 000 bytes a second, however long the player kept the "CPU" */
 	while (a_bytes < (now_us - a_start - 60000) * 16 / 1000) {
-		int n = o->read(h, buf, sizeof buf);
+		int n;
+		/* The MP3 decoder keeps its own offset, from 0, and asks for
+		 * each block by address (mp3_input_data, 0x60e90b8); the file
+		 * decoder's ops (table at 0x6199c5c) seek there, then read. */
+		o->seek(h, (int)a_bytes, 0);
+		n = o->read(h, buf, sizeof buf);
+		if (n > 0) {
+			FILE *f = *(FILE **)h;
+			long at = ftell(f);
+			u32 off = 0;
+			fseek(f, 24, SEEK_SET);
+			if (fread(&off, 4, 1, f) != 1)
+				off = 0;
+			fseek(f, at, SEEK_SET);
+			a_heard = (u32)(at - off);
+		}
 		if (n <= 0) {
 			struct fdec *fd = active;
 			active = 0;

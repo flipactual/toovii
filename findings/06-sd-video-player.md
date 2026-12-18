@@ -45,10 +45,10 @@ Player mapping (`key_action` in `player.c`):
 | Control | Library | Playing |
 | --- | --- | --- |
 | Knob turn | move selection | volume |
-| Knob click | play | pause / resume |
+| Knob click (IO 0 click) | play | mute / unmute (a turn also unmutes) |
 | Knob double / triple click | next / previous | next / previous video |
 | Any long press | power off (ignored in the first 5 s) | power off |
-| Joystick up / down (AD 0 / 2) | move selection | previous / next video |
+| Joystick up / down (AD 0 / 2) | move selection | previous / next episode; down on the last one does nothing |
 | Joystick left / right (AD 1 / 3) | previous / next show; back / play in a show | back / forward 10 s (with under 12 s left, forward goes half of what is left) |
 | Joystick press (AD 4) | play | pause / resume |
 | Other button (IO 1, AD 5–7) | — | back to the library |
@@ -81,18 +81,25 @@ the offline run of the flashed code on the 30 s clip skips 5 s to 15 s.
   in a row, so a level that wanders across a band edge while the amplifier
   runs gives no event. That is a guess; the code cannot show the voltage.
 
-p19 puts the last key on the bar in place of the length, as four or five
-digits: the queue's count (0 to 15), type, event, value. `5130` is AD, click,
-value 3. Keys the player ignores show too; a push that changes nothing on the
-bar never reached the player.
+Right worked on the speaker in p19, which changed nothing in the key or skip
+path; the earlier failure stays unexplained. p19's key readout on the bar is
+gone again in p20.
 
 `read_frame` now stops on any seek result but 0: stock `f_seek` (`0x6159de0`)
 reports failure as 137 or 150, never below 0.
 
-The decoder reads the sound from the end of the file through its own handle.
-`audio_start` now seeks that handle before the clock starts; before, the walk
-(over 1 GB of clusters for a 50 minute episode) happened in the decoder's
-first read, after the clock had started.
+The sound sits at the end of the file and the decoder reads it through its
+own handle. `audio_start` seeks that handle before the clock starts.
+
+After a skip or a resume the sound used to start again from the beginning
+(seen on the speaker in p19). The MP3 decoder keeps its own offset, counted
+from 0, and asks for every block by address (`mp3_input_data`, `0x60e90b8`);
+the file decoder's ops (table at `0x6199c5c`: read `0x6199d38`, seek
+`0x6199d5e`, length `0x6199d84`) seek there and read. Our seek op took that
+address as absolute in the sound, so the start offset we had set was thrown
+away at the first read. Since p20 the handle the decoder gets is the sound
+from the target on: `base = audio_off + offset`, `size` what is left, so
+address 0 is the target.
 
 ## Sound
 
