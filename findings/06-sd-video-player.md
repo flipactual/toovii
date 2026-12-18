@@ -49,7 +49,7 @@ Player mapping (`key_action` in `player.c`):
 | Knob double / triple click | next / previous | next / previous video |
 | Any long press | power off (ignored in the first 5 s) | power off |
 | Joystick up / down (AD 0 / 2) | move selection | previous / next video |
-| Joystick left / right (AD 1 / 3) | page up / play | back / forward 10 s |
+| Joystick left / right (AD 1 / 3) | nothing / play | back / forward 10 s |
 | Joystick press (AD 4) | play | pause / resume |
 | Other button (IO 1, AD 5–7) | — | back to the library |
 

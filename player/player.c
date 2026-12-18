@@ -382,8 +382,11 @@ static s32 key_action(u32 k)
 		if (ev == E_HOLD && val > 3)
 			return A_NONE;
 		switch (val) {
-		case 0: return A_LEFT;
-		case 1: return A_UP;
+		/* Divoom's own key table (0x60d2d60 + 9876) maps AD 0/2 to its
+		 * up/down messages 1/2 and AD 1/3 to 0x5f/0x60, which its sliders
+		 * use as minus/plus (0x606b184), so 1 is left and 3 is right. */
+		case 0: return A_UP;
+		case 1: return A_LEFT;
 		case 2: return A_DOWN;
 		case 3: return A_RIGHT;
 		case 4: return A_OK;
@@ -933,8 +936,7 @@ static void library(struct ctx *c)
 		case A_DOWN: case A_NEXT: case A_VOLUP:
 			if (c->sel < c->nv - 1) c->sel++;
 			break;
-		case A_LEFT:
-			c->sel = c->sel > ROWS ? c->sel - ROWS : 0;
+		case A_LEFT:            /* nothing to go back to from the library */
 			break;
 		case A_OK: case A_RIGHT:
 			i = c->sel;
@@ -1000,36 +1002,6 @@ static void mark(s32 k)
 	os_time_dly(30);
 }
 
-/* DIAGNOSTIC (temporary): the chip's reset-source bits, as Divoom's boot
- * code reads them (0x6189614: index < 32 in [0x10C580], else [0x10C57C]). */
-#ifndef HOST
-#define RST_LO (*(volatile u32 *)0x10C580)
-#define RST_HI (*(volatile u32 *)0x10C57C)
-#else
-#define RST_LO 0u
-#define RST_HI 0u
-#endif
-static char *hex8(char *d, u32 v)
-{
-	s32 i;
-	for (i = 7; i >= 0; i--) {
-		u32 n = (v >> (i * 4)) & 15;
-		*d++ = n < 10 ? '0' + n : 'A' + n - 10;
-	}
-	*d = 0;
-	return d;
-}
-
-static void diag_reset(u8 *fb)
-{
-	char t[24], *e;
-	e = scat(t, "R ");
-	e = hex8(e, RST_LO);
-	e = scat(e, " ");
-	hex8(e, RST_HI);
-	center(fb, 100, t, C_WHITE, 1);
-}
-
 void player_main(void *arg)
 {
 	u8 *sb = SCREEN_BUF;
@@ -1042,7 +1014,6 @@ void player_main(void *arg)
 	if (sb) {
 		fill(sb, 0, 0, W, H, C_BLACK);
 		center(sb, 40, "TOOVII", C_WHITE, 2);
-		diag_reset(sb);
 		raw_push(sb);
 	}
 	mark(1);
