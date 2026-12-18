@@ -89,7 +89,41 @@ int h_fread(void *f, void *buf, u32 len)
 	return (int)n;
 }
 
-int h_fseek(void *f, int off, int orig) { now_us += 200; return fseek(f, off, orig); }
+/*
+ * Stock f_seek (0x6159de0), as its code reads: 0 when done; 137 with the
+ * position left alone when the target is past the end (0x6159e10); never
+ * negative. A target behind the position rewinds and walks the cluster chain
+ * from the first cluster (0x6159f90), which pause and its redraw use on the
+ * speaker. A target ahead walks on from the current cluster (0x6159fa4 with
+ * a position that is not 0): only a skip forward goes far that way.
+ * HOST_FWD_SEEK_FAILS makes a walk of more than 1 MB from a position that is
+ * not 0 fail the 137 way, to show what the player does if that path is the
+ * one that fails on the speaker. Each megabyte walked costs time.
+ */
+int h_fseek(void *f, int off, int orig)
+{
+	long cur = ftell(f), size, to = off;
+	fseek(f, 0, SEEK_END);
+	size = ftell(f);
+	if (orig)
+		to += cur;
+	now_us += 200;
+	if (to < 0 || to > size) {
+		fseek(f, cur, SEEK_SET);
+		printf("seek past the end: %ld of %ld\n", to, size);
+		return 137;
+	}
+	if (to > cur && cur && to - cur > (1 << 20)) {
+		printf("seek forward from %ld to %ld\n", cur, to);
+		if (getenv("HOST_FWD_SEEK_FAILS")) {
+			fseek(f, cur, SEEK_SET);
+			return 137;
+		}
+	}
+	now_us += (to < cur ? to : to - cur) / 1024;   /* about 1 ms a megabyte */
+	fseek(f, to, SEEK_SET);
+	return 0;
+}
 int h_fclose(void *f) { return fclose(f); }
 void *zalloc(u32 n) { return calloc(1, n); }
 void *h_malloc(u32 n) { return malloc(n); }

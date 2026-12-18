@@ -610,6 +610,10 @@ static u32 audio_start(struct ctx *c, u32 pos_ms)
 	c->ah.pos = idx * hd->afr_bytes;
 	c->ah.fpos = 0xffffffff;
 	c->ah.first_ms = 0;
+	/* find the place now, not in the decoder's first read after the clock
+	 * has started: the sound is at the end of a file that can be over 1 GB */
+	if (!fseek(c->ah.f, c->ah.base + c->ah.pos, 0))
+		c->ah.fpos = c->ah.pos;
 	FD_FLAG(fd) = 1;                          /* Divoom's "music" audio state, not "tone" (0x60593e0) */
 	dec = FD_DEC(fd);
 	DEC_TYPE(dec) = 1;                        /* MP3 */
@@ -866,6 +870,11 @@ static void begin_at(struct ctx *c, u32 pos)
 {
 	if (pos >= c->hd.duration_ms)
 		pos = c->hd.duration_ms ? c->hd.duration_ms - 1 : 0;
+	/* Every jump starts from the top of the file: stock f_seek (0x6159de0)
+	 * then walks the cluster chain from the first cluster, as pause and a
+	 * skip back always have. Walking on from the current cluster is what
+	 * only a skip forward did, and a skip forward is what did not work. */
+	fseek(c->vf, 0, 0);
 	pos = audio_start(c, pos);
 	c->clk_pos = pos;
 	c->clk_ms = now();
@@ -882,7 +891,8 @@ static s32 frame_at(struct ctx *c, u32 ms)
 static int read_frame(struct ctx *c, s32 f, u8 *buf)
 {
 	u32 got = 0;
-	if (fseek(c->vf, c->hd.frame_off + (u32)f * FRAME, 0) < 0)
+	/* stock fseek gives 0, or 137/150 (and -19) when it did not move */
+	if (fseek(c->vf, c->hd.frame_off + (u32)f * FRAME, 0))
 		return 0;
 	while (got < FRAME) {
 		int n = fread(c->vf, buf + got, CHUNK);

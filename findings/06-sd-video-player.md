@@ -62,8 +62,36 @@ its place when presses follow within that time, and long, then hold repeats,
 then up, for a press over 750 ms. `key_action` turns every AD event except
 long and up into the direction, the same for all four, so left and right
 reach `play()` alike; the value comes from the ADC ladder alone (`0x6000c9e`).
-"Right does not skip" on p15 and p16 was the 10 s test clips: +10 s was past
-the end, so p15 went to the next video and p16 to the last second.
+"Right does not skip" (p13 to p16, on 30 s and 40 s clips, while left went
+back) is not explained. What is known:
+
+- For an AD click of value 3 the flashed code skips: `next_action`'s table at
+  `0x606d0c0` is {1, 3, 2, 4, 5}, `play()` sends actions 3 and 4 to the same
+  code (`0x604a7e6`, which only picks -10000 or 10000), and the offline run
+  of that code on the 30 s clip skips 5 s to 15 s.
+- The same push started a video in the p13 library, where only right (AD 3)
+  and press (AD 4) do that, and press pauses in a video, which works. So the
+  event most likely did reach the skip.
+- The one stock path only a forward skip used is `f_seek` (`0x6159de0`)
+  walking on from the current cluster (`0x6159fa4` with a position that is
+  not 0) for megabytes. A target behind the position rewinds and walks from
+  the first cluster (`0x6159f90`); pause, its redraw and a skip back do that
+  and work on the speaker. Reading that path found no fault in it.
+- `f_seek` reports failure as 137 (past the end, position unchanged) or 150,
+  never below 0, and `read_frame` tested `< 0`. A seek that failed that way
+  would leave the picture running on from where it was while the clock and
+  the sound jumped: "nothing happened". The offline model has a switch for
+  this (`HOST_FWD_SEEK_FAILS`).
+
+Since p19 `begin_at` rewinds the video file before every jump, so each jump
+walks from the first cluster, and `read_frame` stops on any seek result but 0.
+Whether the bar's time jumped when right was pushed would settle it: if it
+did not, the key never arrived as AD 3 and this is not the cause.
+
+The decoder reads the sound from the end of the file through its own handle.
+`audio_start` now seeks that handle before the clock starts; before, the walk
+(over 1 GB of clusters for a 50 minute episode) happened in the decoder's
+first read, after the clock had started.
 
 ## Sound
 
