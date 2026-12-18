@@ -10,6 +10,10 @@ os_time_dly = 0x1383e0;
 timer_get_ms = 0x6185520;
 app_audio_set_volume = 0x602219e;
 app_audio_get_volume = 0x6022388;
+dvol_open = 0x13f634;          /* audio_dig_vol_open(cfg), RAM code */
+dvol_set = 0x13f6f8;           /* (dvol, channel mask, level 0..max) */
+dvol_close = 0x13f84a;         /* frees the handle */
+stream_del_entry = 0x142ecc;   /* audio_stream_del_entry(entry) */
 lcd_cmd = 0x602c158;
 lcd_data = 0x602c170;
 gpio_out_reg = 0x618577c;
@@ -70,9 +74,9 @@ SECTIONS
 	.t_pre : { *(.text.message) *(.text.center) } > PRE
 	.t_s1 : { *(.text.housekeeping) *(.text.clock_str) *(.text.now) *(.text.scat) } > S1
 	.t_s2 : { *(.text.video_open) *(.text.read_frame) } > S2
-	.t_s3 : { *(.text.begin_at) *(.text.a_len) } > S3
+	.t_s3 : { *(.text.text) *(.text.a_len) } > S3
 	.t_s4 : { *(.text.fill) *(.text.a_read) *(.text.text_w) *(.text.raw_push) } > S4
-	.t_s5 : { *(.text.a_evt) *(.text.player_key) *(.text.play_pos) *(.text.backbuf) } > S5
+	.t_s5 : { *(.text.player_key) *(.text.play_pos) *(.text.backbuf) *(.text.num) } > S5
 	.t_s6 : { *(.text.audio_stop) *(.text.video_close) *(.text.touch_osd) *(.text.osd_wanted) *(.text.lcd_wait) } > S6
 	.t_n1 : { *(.text.ep_count) *(.text.ep_video) *(.text.nap) } > N1
 	.t_n2 : { *(.text.wait_ms) *(.text.show) *(.text.lcd_send) } > N2
@@ -81,6 +85,8 @@ SECTIONS
 		*(.rodata .rodata.*)
 		*(.rodata.str*)
 		*(.data.rel.ro .data.rel.ro.*)
+		. = ALIGN(2);
+		*(.text.a_evt)          /* code: the region has room left over */
 	} > RODAT
 	.text : {
 		*(.text.player_main)

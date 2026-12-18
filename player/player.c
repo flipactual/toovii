@@ -34,6 +34,15 @@ void os_time_dly(u32 ticks);
 u32 timer_get_ms(void);
 void app_audio_set_volume(u8 state, s32 vol, u8 fade);
 s32 app_audio_get_volume(u8 state);
+/* Jieli's digital volume stage (RAM code): the only thing that sets how loud
+ * one decoder's stream is. See set_volume. */
+void *dvol_open(const void *cfg);                 /* 0 when out of memory */
+int dvol_set(void *dvol, u32 channels, u32 level);
+void dvol_close(void *dvol);                      /* frees it; takes 0 */
+void stream_del_entry(void *entry);
+#define DVOL_ENTRY(d) ((void *)((u8 *)(d) + 24))
+/* Divoom's music volume curve, 17 gains for levels 0..16, 16384 = full */
+#define VOL_TABLE ((const u16 *)0x60c24f0)
 void lcd_cmd(u8 c);
 void lcd_data(u8 d);
 volatile u32 *gpio_out_reg(u32 gpio);
@@ -145,6 +154,11 @@ struct aops {
 
 struct video { char *name; char *title; u8 show; };
 
+/* What dvol_open copies (16 bytes), and what a decoder hands its event
+ * callback while it builds its stream (event 10). */
+struct dvol_cfg { u8 level, max, channels, fade; u16 fade_points, fade_step; const u16 *gains; u32 wide; };
+struct stream_list { void **entry; u16 n, max; };
+
 struct ctx {
 	u32 magic;
 	volatile u8 kh, kt;
@@ -172,6 +186,7 @@ struct ctx {
 	void *vf;
 	struct tvv hd;
 	void *afd;
+	void *dvol;             /* the volume stage of the sound that is open */
 	struct ahdl ah;
 	volatile u8 a_end;
 	volatile u8 a_err;
@@ -516,16 +531,39 @@ static int a_len(struct ahdl *h) { return h->size; }
 
 static const struct aops audio_ops = { a_read, a_seek, a_len };
 
+/* Starts silent (level 0) and fades to whatever set_volume asks for. */
+static const struct dvol_cfg dvol_cfg = { 0, VOL_MAX, 2, 1, 5, 10, VOL_TABLE, 0 };
+
+/*
+ * The decoder's events (audio_dec_app_start 0x6199706, _close 0x619907e):
+ * 10 = building the stream: param lists its stages, decoder first, and the
+ *      mixer is added after whatever we append. Divoom's own decoders put a
+ *      volume stage there (0x6199f94); the stock callback for this kind of
+ *      decoder (0x6199ca0) does not, so the sound would play at full scale.
+ *  8 = the stream is about to be closed: take our stage out and free it.
+ *  7 = start failed (the stream, if any, is already gone), 9 = end of data:
+ *      stop is ours, not the decoder's.
+ */
 static int a_evt(void *priv, int ev, int *param)
 {
 	struct ctx *c = CTX_SLOT;
-	/* 7 = start failed, 9 = end of data: stop is ours, not the decoder's */
+	void *d = c->dvol;
+	if (ev == 10) {
+		struct stream_list *s = (struct stream_list *)param;
+		if (d && s->n < s->max)
+			s->entry[s->n++] = DVOL_ENTRY(d);
+		return 0;
+	}
+	if (ev == 7 || ev == 8) {
+		c->dvol = 0;
+		if (d && ev == 8)
+			stream_del_entry(DVOL_ENTRY(d));
+		dvol_close(d);
+	}
 	if (ev == 7 || ev == 9) {
-		if (c && c->magic == MAGIC) {
-			c->a_end = 1;
-			if (ev == 7)
-				c->a_err = 7;
-		}
+		c->a_end = 1;
+		if (ev == 7)
+			c->a_err = 7;
 		return 0;
 	}
 	return file_app_evt(priv, ev, param);
@@ -545,7 +583,7 @@ static u32 audio_start(struct ctx *c, u32 pos_ms)
 	struct tvv *hd = &c->hd;
 	u32 fus8 = hd->afr_us / 8, idx;
 	DECP dec;
-	void *fd;
+	void *fd, *d;
 	audio_stop(c);
 	c->a_end = 1;
 	c->a_err = 0;
@@ -555,18 +593,23 @@ static u32 audio_start(struct ctx *c, u32 pos_ms)
 	pos_ms = idx * fus8 / 125;
 	if (idx * hd->afr_bytes >= hd->audio_size)
 		return pos_ms;
-	fd = file_app_create(c->path, 1);
+	/* No volume stage, no sound: without one it would play at full scale. */
+	d = dvol_open(&dvol_cfg);
+	fd = d ? file_app_create(c->path, 1) : 0;
 	if (!fd) {
+		dvol_close(d);
 		c->a_err = 1;
 		return pos_ms;
 	}
+	c->dvol = d;
+	dvol_set(d, 0xffff, c->vol);
 	c->ah.f = FD_FILE(fd);
 	c->ah.base = hd->audio_off;
 	c->ah.size = hd->audio_size;
 	c->ah.pos = idx * hd->afr_bytes;
 	c->ah.fpos = 0xffffffff;
 	c->ah.first_ms = 0;
-	FD_FLAG(fd) = 1;                          /* music volume, not tone volume */
+	FD_FLAG(fd) = 1;                          /* Divoom's "music" audio state, not "tone" (0x60593e0) */
 	dec = FD_DEC(fd);
 	DEC_TYPE(dec) = 1;                        /* MP3 */
 	DEC_EVT(dec) = (void *)a_evt;
@@ -578,15 +621,23 @@ static u32 audio_start(struct ctx *c, u32 pos_ms)
 	return pos_ms;
 }
 
+/*
+ * How loud the sound is. Divoom's firmware leaves the DAC at a fixed gain and
+ * gives every decoder its own digital volume stage, which
+ * app_audio_set_volume finds by name ("music...", "tone...") in a list
+ * (0x13f7ac). Our decoder has none of its own, so the player adds one
+ * (audio_start, a_evt) and sets it here, with Divoom's music volume curve.
+ * app_audio_set_volume is still called so that Divoom keeps the level for
+ * the next power-on; it does not change what is heard.
+ */
 static void set_volume(struct ctx *c, s32 v)
 {
 	if (v < 0) v = 0;
 	if (v > VOL_MAX) v = VOL_MAX;
 	c->vol = v;
-	/* The player's sound is a file decoder (audio_dec_file_app, 0x6199ecc)
-	 * whose digital-volume node is named "tone_tone", so it follows the
-	 * tone level (state 3, name "tone" at 0x6022300), not the music one. */
-	app_audio_set_volume(3, v, 0);
+	if (c->dvol)
+		dvol_set(c->dvol, 0xffff, v);
+	app_audio_set_volume(1, v, 0);
 }
 
 /* ---------- library ---------- */
@@ -939,13 +990,15 @@ static s32 play(struct ctx *c, s32 i)
 				break;
 			case A_LEFT:
 			case A_RIGHT: {
-				s32 p = (s32)play_pos(c) + (a == A_LEFT ? -10000 : 10000);
-				if (p < 0)
-					p = 0;
-				/* past the end: the last second, which then runs on
-				 * into the next episode */
-				if ((u32)p + 1000 > c->hd.duration_ms)
-					p = c->hd.duration_ms > 1000 ? c->hd.duration_ms - 1000 : 0;
+				u32 p = play_pos(c), left = c->hd.duration_ms;
+				left = left > p ? left - p : 0;
+				/* 10 s either way. With less than 12 s to go, forward
+				 * is half of what is left, so a skip always shows and
+				 * never ends the video (down does that). */
+				if (a == A_LEFT)
+					p = p > 10000 ? p - 10000 : 0;
+				else
+					p += left > 12000 ? 10000 : left / 2;
 				if (c->paused)
 					c->pause_pos = p;
 				else
@@ -1195,7 +1248,7 @@ void player_main(void *arg)
 	c->bt_ms = c->start_ms;
 	/* Start quiet: the knob level from last time, but never above a quarter
 	 * of full volume, so a loud setting never greets you at power-on. */
-	n = app_audio_get_volume(3);
+	n = app_audio_get_volume(1);
 	if (n < 0 || n > VOL_START)
 		n = VOL_START;
 	set_volume(c, n);

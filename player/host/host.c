@@ -9,7 +9,15 @@
  *   eject <t>                         take the card out
  *   end  <t>
  * Every screen push is logged as "push t=.. tag=.." where tag is the first
- * pixel (the test video writes the frame number there).
+ * pixel (the test video writes the frame number there), "audio" is the
+ * position heard and "gain" how loud it is (16384 = full scale).
+ *
+ * Sound is modelled as the stock firmware does it (findings/06, "Volume"):
+ * the decoder asks its event callback for stream stages (event 10) before it
+ * starts and announces the stream's end (event 8) when it is stopped. What is
+ * heard is the gain of the volume stage in that stream, or full scale when
+ * there is none, which the test refuses ("NO VOLUME STAGE").
+ * app_audio_set_volume changes nothing that is heard.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -34,8 +42,10 @@ static unsigned long long now_us;
 static u8 screen[160 * 128 * 2];
 static unsigned long long dma_end;
 struct hdec { u32 type; void *evt; void *hdl; const void *ops; };
-struct fdec { struct hdec *dec; u32 flag; FILE *file; };
+struct dvol;
+struct fdec { struct hdec *dec; u32 flag; FILE *file; struct dvol *stage; int opened; };
 static struct fdec *active;
+static u32 heard(void);
 int player_key(void *e);
 void player_main(void *arg);
 
@@ -117,6 +127,7 @@ void lcd_dma_send(void *buf, u32 len)
 		u32 *h = active->dec->hdl;
 		/* sound heard now = bytes read, less ~60 ms the decoder holds */
 		printf(" audio=%u", ((u32 *)((char *)h + sizeof(void *)))[2] / 384 * 24 - 60);
+		printf(" gain=%u", heard());
 	}
 	printf("\n");
 }
@@ -161,9 +172,99 @@ static void save(const char *name)
 }
 
 /* ---- sound: a decoder that reads 16 KB/s through the player's file ops ---- */
-static s32 volume = 9;
-void app_audio_set_volume(u8 st, s32 v, u8 fade) { printf("volume %d\n", v); volume = v; }
-s32 app_audio_get_volume(u8 st) { return volume; }
+static s32 volume = 9;      /* Divoom's saved music level: louder than the player may start */
+void app_audio_set_volume(u8 st, s32 v, u8 fade)
+{
+	if (st != 1) {
+		printf("BAD VOLUME STATE %d\n", st);
+		exit(1);
+	}
+	printf("divoom volume %d\n", v);
+	volume = v;
+}
+s32 app_audio_get_volume(u8 st) { return st == 1 ? volume : 16; }
+
+/* Divoom's music curve, read from the stock image at 0x60c24f0 */
+const u16 host_vol_table[17] = { 0, 82, 164, 327, 652, 1301, 2063, 3269, 5181, 8211,
+	13014, 13534, 14074, 14619, 15185, 15773, 16384 };
+
+/* The volume stage, as 0x13f634 / 0x13f6f8 / 0x13f84a / 0x142ecc treat it:
+ * the stream entry is 24 bytes into the handle. */
+struct dvol_cfg { u8 level, max, channels, fade; u16 fade_points, fade_step; const u16 *gains; u32 wide; };
+struct dvol { u32 magic; u32 level; int linked; struct dvol_cfg cfg; char pad[64]; };
+#define DVOL_MAGIC 0x64766f6c
+static int dvols;
+
+static struct dvol *dvol_check(void *p, const char *what)
+{
+	struct dvol *d = p;
+	if (!d || d->magic != DVOL_MAGIC) {
+		printf("BAD DVOL in %s\n", what);
+		exit(1);
+	}
+	return d;
+}
+
+void *dvol_open(const void *cfg)
+{
+	struct dvol *d;
+	if (getenv("HOST_NO_DVOL"))
+		return 0;
+	d = calloc(1, sizeof *d);
+	d->magic = DVOL_MAGIC;
+	d->cfg = *(const struct dvol_cfg *)cfg;
+	if (d->cfg.max != 16 || d->cfg.channels != 2 || d->cfg.wide || d->cfg.gains != host_vol_table) {
+		printf("BAD DVOL CONFIG\n");
+		exit(1);
+	}
+	d->level = d->cfg.level < d->cfg.max ? d->cfg.level : d->cfg.max;
+	dvols++;
+	return d;
+}
+
+int dvol_set(void *p, u32 channels, u32 level)
+{
+	struct dvol *d = dvol_check(p, "dvol_set");
+	if ((channels & 3) != 3) {
+		printf("BAD DVOL CHANNELS\n");
+		exit(1);
+	}
+	d->level = level < d->cfg.max ? level : d->cfg.max;
+	printf("stage level %u gain %u\n", d->level, d->cfg.gains[d->level]);
+	return 0;
+}
+
+void dvol_close(void *p)
+{
+	struct dvol *d;
+	if (!p)
+		return;
+	d = dvol_check(p, "dvol_close");
+	if (d->linked) {
+		printf("DVOL FREED WHILE IN A STREAM\n");
+		exit(1);
+	}
+	d->magic = 0;
+	dvols--;
+	free(d);
+}
+
+void stream_del_entry(void *entry)
+{
+	struct dvol *d = dvol_check((char *)entry - 24, "stream_del_entry");
+	if (!d->linked) {
+		printf("ENTRY NOT IN A STREAM\n");
+		exit(1);
+	}
+	d->linked = 0;
+}
+
+static u32 heard(void)
+{
+	if (!active)
+		return 0;
+	return active->stage ? active->stage->cfg.gains[active->stage->level] : 16384;
+}
 
 struct ops { int (*read)(void *, void *, u32); int (*seek)(void *, int, int); int (*len)(void *); };
 static unsigned long long a_start, a_bytes;
@@ -184,26 +285,57 @@ void *file_app_create(const char *name, u8 mix)
 int file_app_open(void *p)
 {
 	struct fdec *fd = p;
+	void *entries[8] = { fd };      /* the decoder's own stage comes first */
+	struct { void **entry; u16 n, max; } list = { entries, 1, 8 };
+	int (*evt)(void *, int, int *) = (int (*)(void *, int, int *))fd->dec->evt;
 	if (fd->dec->type != 1 || fd->flag != 1) {
 		printf("BAD AUDIO SETUP\n");
 		exit(1);
 	}
+	fd->opened = 1;
+	if (getenv("HOST_START_FAILS")) {   /* as 0x61997ee: no stream, event 7 */
+		printf("audio start fails t=%llu\n", now_us / 1000);
+		evt(fd, 7, 0);
+		fd->opened = 0;
+		return 0;
+	}
+	evt(fd, 10, (int *)&list);
+	if (list.n == 2) {
+		fd->stage = dvol_check((char *)entries[1] - 24, "stream");
+		fd->stage->linked = 1;
+	}
+	if (list.n != 2 || !fd->stage) {
+		printf("NO VOLUME STAGE\n");
+		exit(1);
+	}
+	evt(fd, 5, 0);
 	active = fd;
 	a_start = now_us;
 	a_bytes = 0;
-	printf("audio open t=%llu\n", now_us / 1000);
+	printf("audio open t=%llu gain=%u\n", now_us / 1000, heard());
+	evt(fd, 6, 0);
 	return 1;
 }
 
 void file_app_stop(void *p)
 {
 	struct fdec *fd = p;
+	int (*evt)(void *, int, int *) = (int (*)(void *, int, int *))fd->dec->evt;
 	if (active == fd)
 		active = 0;
+	if (fd->opened) {
+		int before = dvols;
+		evt(fd, 8, 0);              /* then the stream is closed */
+		if (fd->stage && dvols != before - 1) {
+			printf("STAGE LEFT IN A CLOSED STREAM\n");
+			exit(1);
+		}
+		evt(fd, 11, 0);
+	}
 	fclose(fd->file);
 	free(fd->dec);
 	free(fd);
-	printf("audio stop t=%llu\n", now_us / 1000);
+	printf("audio stop t=%llu stages=%d\n", now_us / 1000, dvols);
 }
 
 int file_app_evt(void *priv, int ev, int *param) { return 0; }
@@ -263,7 +395,7 @@ static void script_tick(void)
 			ejected = 1;
 			printf("eject\n");
 		} else if (!strcmp(s->kind, "end")) {
-			printf("end t=%u idle=%u\n", t, idle_state[3]);
+			printf("end t=%u idle=%u stages=%d\n", t, idle_state[3], dvols);
 			exit(0);
 		}
 	}

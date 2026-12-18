@@ -49,11 +49,21 @@ Player mapping (`key_action` in `player.c`):
 | Knob double / triple click | next / previous | next / previous video |
 | Any long press | power off (ignored in the first 5 s) | power off |
 | Joystick up / down (AD 0 / 2) | move selection | previous / next video |
-| Joystick left / right (AD 1 / 3) | nothing / play | back / forward 10 s |
+| Joystick left / right (AD 1 / 3) | previous / next show; back / play in a show | back / forward 10 s (with under 12 s left, forward goes half of what is left) |
 | Joystick press (AD 4) | play | pause / resume |
 | Other button (IO 1, AD 5–7) | — | back to the library |
 
 The AD directions are inferred from Divoom's message meanings, not measured.
+
+AD keys (scan table copied from `0x61b3718`: 10 ms scan, 2 scans debounce,
+long press after 75 scans, hold repeat every 15 after that, 20 scans of
+click delay) send a click 200 ms after release, a double or triple click in
+its place when presses follow within that time, and long, then hold repeats,
+then up, for a press over 750 ms. `key_action` turns every AD event except
+long and up into the direction, the same for all four, so left and right
+reach `play()` alike; the value comes from the ADC ladder alone (`0x6000c9e`).
+"Right does not skip" on p15 and p16 was the 10 s test clips: +10 s was past
+the end, so p15 went to the next video and p16 to the last second.
 
 ## Sound
 
@@ -68,11 +78,55 @@ and builds a decoder whose type is unknown (extension). Before
 - `+496 file_hdl` / `+500 file ops {read, seek, len}`: the decoder reads only
   the audio part of the file (the stock read path at `0x6199d3a` uses the ops
   when set)
-- `file_dec->flag = 1` so it uses the music volume, not the tone volume.
+- `file_dec->flag = 1` so the decoder enters Divoom's "music" audio state, not
+  "tone" (`0x60593e0`).
 
-Stop is `0x602782c` (close + audio state exit). Volume: `0x602219e(1, v, 1)`,
-max 16. MP3 is CBR 48 kHz 128 kbit/s with no bit reservoir: 384-byte frames,
+Stop is `0x602782c` (close + audio state exit). MP3 is CBR 48 kHz 128 kbit/s with no bit reservoir: 384-byte frames,
 24 ms each, each decodable alone, so seeking is `audio_off + (t/24)*384`.
+
+## Volume
+
+The stock firmware does not turn the output up and down
+(`app_audio_state_switch` `0x60223c6` sends it the same constants in every
+state: 3 with `0x40044105`, 16384 with `0x40044107`). It gives each decoder
+its own digital volume stage, placed in that decoder's stream before the
+mixer. `app_audio_set_volume(state, level)` (`0x602219e`) stores the level,
+then calls `0x13f7ac(list, name, level, fade)` with name "music", "call" or
+"tone" (chosen at `0x6022300`), which sets every stage in the list
+`[0x124F70+512]` whose name starts with that. In state 1 it also sets the
+stage at `[0x10f29c+80]`, but `audio_dec_init` (`0x6022470`) puts that one on
+a side branch that feeds `0x10f2bc` (handler `0x605ad74`, a resampler and
+"spk_task"), not on the branch to the DAC (`0x125ab4`, handler `0x605b3c8`).
+
+A decoder gets its stage in `audio_dec_app_start` (`0x6199706`): it calls the
+decoder's event callback with event 10 and a list `{void **entries; u16 n,
+max;}` (decoder first, room for 8), then adds the mixer channel after whatever
+the callback appended. Divoom's tone callbacks append a stage named
+"tone_tone" (`0x6199f94`, `0x619a08a`). The stock callback of the file decoder
+the player uses (`0x6199ca0`) handles only events 5, 7 and 9, so that decoder
+has no stage: it played at full scale, and no `app_audio_set_volume` call
+could change it. That is why the knob moved the number but not the sound in
+p14 (state 1), p15 (state 1 and a reopened stream) and p16 (state 3).
+
+The player now adds its own stage, outside Divoom's list, so nothing but the
+player sets it:
+
+- `0x13f634(cfg)` makes one. cfg is 16 bytes: start level, max level,
+  channels, fade on, fade points (u16), fade step (u16), gain table, 32-bit
+  flag. The player passes `{0, 16, 2, 1, 5, 10, 0x60c24f0, 0}`: silent until
+  set, with Divoom's music curve (17 gains, 16384 = full scale: 0, 82, 164,
+  327, 652, 1301, 2063, 3269, 5181, 8211, 13014, 13534, 14074, 14619, 15185,
+  15773, 16384). The stream entry is at handle + 24.
+- `0x13f6f8(handle, 0xffff, level)` sets the level; the stage fades to it.
+- Event 8 (`audio_dec_app_close` `0x619907e`, sent before the stream is
+  closed): `0x142ecc(entry)` takes the stage out of the stream and
+  `0x13f84a(handle)` frees it, as Divoom's `0x60261fc` does for its own.
+  Event 7 (start failed; the stream is already gone): free only.
+- No stage (out of memory) means no sound, never full-scale sound.
+
+`app_audio_set_volume(1, level, 0)` is still called so that Divoom saves the
+level; power-on reads it back and caps it at 4, which is gain 652 (-28 dB).
+Until this fix every test played at 16384.
 
 ## Other stock functions used
 
@@ -100,6 +154,9 @@ next one while the current one is on screen.
 stock functions (simulated clock, card folder, screen dumps, keys and an MP3
 reader at 16 KB/s). It checks the library, playback timing (picture within
 ±20 ms of the sound), pause, seek, volume, next/previous and power off.
+The stand-in decoder asks for stream stages and announces the stream's end
+as the stock one does, logs the gain that would be heard, and stops the test
+when a stream has no volume stage or a stage outlives its stream.
 
 ## Status 2026-12-17 evening: the player never starts (open)
 

@@ -16,6 +16,13 @@ void os_time_dly(u32 ticks);
 u32 timer_get_ms(void);
 void app_audio_set_volume(u8 state, s32 vol, u8 fade);
 s32 app_audio_get_volume(u8 state);
+void *dvol_open(const void *cfg);
+int dvol_set(void *dvol, u32 channels, u32 level);
+void dvol_close(void *dvol);
+void stream_del_entry(void *entry);
+#define DVOL_ENTRY(d) ((void *)((u8 *)(d) + 24))
+extern const u16 host_vol_table[];
+#define VOL_TABLE host_vol_table
 void lcd_cmd(u8 c);
 void lcd_data(u8 d);
 volatile u32 *gpio_out_reg(u32 gpio);
