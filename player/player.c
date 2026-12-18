@@ -971,6 +971,41 @@ static void *alloc(u32 n)
 	return p;
 }
 
+/*
+ * Start-up marks: a small coloured square per step along the top edge,
+ * sent straight to the panel from the stack, so they show even when no
+ * frame buffer exists. A run on the speaker then shows how far start-up got.
+ */
+static void mark(s32 k)
+{
+	static const u16 col[4] = { BE(RGB(255, 40, 40)), BE(RGB(40, 220, 60)),
+	                            BE(RGB(60, 120, 255)), BE(RGB(255, 220, 40)) };
+	u16 px[8 * 8];
+	s32 i, x = 2 + k * 10;
+	u32 t;
+	for (i = 0; i < 64; i++)
+		px[i] = col[k & 3];
+	t = now();
+	while (!lcd_dma_done() && now() - t < 60)
+		;
+	lcd_dma_clear();
+	lcd_cs(1);
+	lcd_cs(0);
+	lcd_cmd(0x2A);
+	lcd_data(0); lcd_data(x); lcd_data(0); lcd_data(x + 7);
+	lcd_cmd(0x2B);
+	lcd_data(0); lcd_data(2); lcd_data(0); lcd_data(9);
+	lcd_cmd(0x2C);
+	*gpio_out_reg(6) |= 0x40;
+	lcd_dma_send((u8 *)px, sizeof(px));
+	t = now();
+	while (!lcd_dma_done() && now() - t < 60)
+		;
+	lcd_dma_clear();
+	lcd_cs(1);
+	os_time_dly(30);
+}
+
 void player_main(void *arg)
 {
 	u8 *sb = SCREEN_BUF;
@@ -978,12 +1013,22 @@ void player_main(void *arg)
 	s32 n;
 	u32 since, bl;
 	(void)arg;
+	/* wake the panel in case it is asleep or off: harmless when it is on */
+	lcd_cs(0);
+	lcd_cmd(0x11);
+	lcd_cs(1);
+	os_time_dly(12);
+	lcd_cs(0);
+	lcd_cmd(0x29);
+	lcd_cs(1);
+	mark(0);
 	/* First thing on screen, before any allocation can fail. */
 	if (sb) {
 		fill(sb, 0, 0, W, H, C_BLACK);
 		center(sb, 40, "TOOVII", C_WHITE, 2);
 		raw_push(sb);
 	}
+	mark(1);
 	/* Divoom's display code, now switched off, used to set the backlight
 	 * level; backlight_on alone re-applies a level that was never set. */
 	backlight_on();
@@ -991,6 +1036,7 @@ void player_main(void *arg)
 	if (bl < 10 || bl > 100)
 		bl = 60;
 	set_brightness(bl);
+	mark(2);
 	c = zalloc(sizeof(struct ctx));
 	if (!c) {
 		c = alloc(sizeof(struct ctx));
@@ -1005,6 +1051,7 @@ void player_main(void *arg)
 		for (;;)
 			nap();
 	}
+	mark(3);
 	c->magic = MAGIC;
 	c->bright = bl;
 	c->fb[0] = sb;
@@ -1021,11 +1068,13 @@ void player_main(void *arg)
 	if (c->vol < 0 || c->vol > VOL_MAX)
 		c->vol = 8;
 	CTX_SLOT = c;
+	mark(c->fb[0] ? 4 : 8);
 	if (!c->fb[0])
 		for (;;)
 			nap();
 	message(c, "TOOVII", 0, 0);
 	power_on_pic_over();    /* let Divoom's main task finish booting */
+	mark(5);
 	since = now();
 	for (;;) {
 		n = lib_load(c);

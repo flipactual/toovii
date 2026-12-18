@@ -52,6 +52,7 @@ MEMORY
 	S3    (rx) : ORIGIN = 0x606e3ea, LENGTH = 0x606e4d4 - 0x606e3ea
 	S4    (rx) : ORIGIN = 0x6049802, LENGTH = 0x60498e2 - 0x6049802
 	S5    (rx) : ORIGIN = 0x606d378, LENGTH = 0x606d44c - 0x606d378
+	S6    (rx) : ORIGIN = 0x60486f2, LENGTH = 0x6048780 - 0x60486f2
 }
 
 SECTIONS
@@ -61,8 +62,9 @@ SECTIONS
 	.t_s2 : { *(.text.next_action) } > S2
 	.t_s3 : { *(.text.begin_at) } > S3
 	.t_s4 : { *(.text.show) *(.text.text_w) *(.text.scat) } > S4
-	.t_s5 : { *(.text.housekeeping) *(.text.osd_wanted) *(.text.touch_osd) } > S5
+	.t_s5 : { *(.text.housekeeping) } > S5
 	.t_str : { *(.rodata.str*) } > MAIN
+	.t_s6 : { *(.text.audio_stop) *(.text.video_close) *(.text.touch_osd) *(.text.osd_wanted) } > S6
 	.r_main : {
 		*(.rodata .rodata.*)
 		*(.data.rel.ro .data.rel.ro.*)

@@ -100,3 +100,12 @@ next one while the current one is on screen.
 stock functions (simulated clock, card folder, screen dumps, keys and an MP3
 reader at 16 KB/s). It checks the library, playback timing (picture within
 ±20 ms of the sound), pause, seek, volume, next/previous and power off.
+
+## Status 2026-12-17 evening: the player never starts (open)
+
+- The first placement (0x606c864, "the cave") was wrong: that range holds live helpers (0x606c864 has 81 callers, 0x606cc60 has 56). The player now sits in functions that only Divoom's display state machine references (scan: direct calls and branches, every 2-aligned word that points into app.bin, base+offset address forms, tbb/tbh case tables). The regions are listed in player/syms.ld and checked by SHA-1 in mkplayer.py.
+- Writing: jluboottool `write` erases the whole range first, so a USB error partway through leaves a broken image. Use a resumable 4 KB write (read, compare, erase, write, verify, top-down).
+- Run 5 (p8): plain white screen from power-on, Divoom's volume pop-up (blue, ring with number) on the knob, no sound. Flash read back afterwards: identical to p8.
+- Run 6 (p9, current commit): the start-up marks (SLPOUT/DISPON, then an 8x8 square per step, drawn first thing in player_main) never appear. White screen throughout, so player_main never ran.
+- Contradiction under investigation: 0x6097dfa (dm_lcd_queue task entry, its only reference is the immediate at 0x604db26) holds `goto player_main` (checked by disassembling the image), yet the pop-up seen in run 5 can only be drawn through 0x602c1d2, which is called only from boot (0x604db1e) and from the queue task body (0x6098086). In the earlier p6 build, with the same four patches and the player at 0x606c870, the TOOVII splash did appear.
+- Patches: 0x6049a22 `r0 = 0; rts` (display state machine), 0x6097dfa `goto player_main`, 0x60b2b76 stack 0x100 -> 0x300, 0x60016ba `goto key_hook`.

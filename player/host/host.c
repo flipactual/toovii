@@ -97,6 +97,11 @@ int lcd_dma_done(void) { now_us += 100; return now_us >= dma_end; }
 
 void lcd_dma_send(void *buf, u32 len)
 {
+	if (len == 128) {           /* start-up mark: an 8x8 square */
+		win_ok = 0;
+		dma_end = now_us + 200;
+		return;
+	}
 	if (!win_ok || len != sizeof screen || !(gpio & 0x40)) {
 		printf("BAD PUSH\n");
 		exit(1);

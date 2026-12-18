@@ -42,6 +42,7 @@ REGIONS = {
     (0x606E3EA, 0x606E4D4): "f4ae7fe0fa74b4d4f008eefee16ad8ee8c93d9c0",
     (0x6049802, 0x60498E2): "a7d69356c83b73a08e3b4e59b7583c0cafb6c83e",
     (0x606D378, 0x606D44C): "fcd7a0eb2ef00b180cfe7601b9672ba6d39ae28b",
+    (0x60486F2, 0x6048780): "ad767f2ffce667a351d3e46d2bd136522d8f23e3",
 }
 
 
