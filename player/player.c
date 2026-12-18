@@ -111,11 +111,12 @@ u8 saved_brightness(void);
 #define BE(c) ((u16)((((c) & 0xff) << 8) | ((c) >> 8)))
 #define C_BLACK BE(RGB(0, 0, 0))
 #define C_WHITE BE(RGB(255, 255, 255))
-#define C_GREY BE(RGB(150, 150, 160))
-#define C_DIM BE(RGB(70, 70, 80))
-#define C_BAR BE(RGB(28, 28, 36))
-#define C_ACCENT BE(RGB(255, 170, 40))
-#define C_SEL BE(RGB(40, 90, 200))
+#define C_GREY BE(RGB(150, 150, 150))
+#define C_DIM BE(RGB(70, 70, 70))
+#define C_BAR BE(RGB(0, 0, 0))
+#define C_ACCENT BE(RGB(240, 240, 240))
+#define C_MARK BE(RGB(240, 110, 30))      /* Sony-style orange, used sparingly */
+#define C_SEL BE(RGB(60, 60, 60))
 
 enum { K_IO = 0, K_AD = 1, K_RDEC = 6 };
 enum { E_CLICK = 0, E_LONG = 1, E_HOLD = 2, E_UP = 3, E_DOUBLE = 4, E_TRIPLE = 5 };
@@ -738,102 +739,113 @@ static s32 ep_video(struct ctx *c, s32 k)
 	return 0;
 }
 
-#define ROWS 7
-#define ROW_H 14
-#define LIST_Y 16
-
-/* Header bar: a title on the left, the volume (while it changes) or a
- * position on the right; a test readout of the last key bottom right. */
-static void header(struct ctx *c, u8 *fb, const char *title, s32 pos, s32 n)
+/* Design B. Shows: the first episode's still fills the screen, a band at the
+ * bottom names the show. Episodes: the selected episode's still across the
+ * top half, the list below. */
+#define SHELF_Y 17
+static s32 still(struct ctx *c, s32 v, u8 *fb)
 {
-	char t[16], *e;
-	fill(fb, 0, 0, W, 13, C_BAR);
-	text(fb, 4, 3, title, C_ACCENT, 1, W - 40);
-	if ((s32)(c->vol_until - now()) > 0) {
-		e = scat(t, "VOL ");
+	s32 ok = 0;
+	if (video_open(c, v)) {
+		ok = read_frame(c, (s32)c->hd.nframes / 8, fb);
+		video_close(c);
+	}
+	if (!ok)
+		fill(fb, 0, 0, W, H, C_BAR);
+	return ok;
+}
+
+static void corner(struct ctx *c, u8 *fb, s32 y, s32 pos, s32 n, u16 col)
+{
+	char t[12], *e;
+	if ((s32)(c->vol_until - now()) > 0) {      /* the knob just moved */
+		e = scat(t, "\x03");
 		num(e, c->vol, 1);
+		col = C_ACCENT;
 	} else {
 		e = num(t, pos + 1, 1);
 		*e++ = '/';
 		num(e, n, 1);
 	}
-	text(fb, W - 4 - text_w(t, 1), 3, t, C_GREY, 1, 0);
-	if (c->lastk) {             /* TEST: which key the speaker reported */
-		u32 k = c->lastk, ty = (k >> 16) & 0x7f, ev = (k >> 8) & 0xff;
-		t[0] = ty < 7 ? "IA????R"[ty] : '?';
-		t[1] = '0' + (k & 0xff) % 10;
-		t[2] = ' ';
-		t[3] = ev < 6 ? "CLHUDT"[ev] : '?';
-		t[4] = 0;
-		text(fb, W - 4 - text_w(t, 1), H - 9, t, C_DIM, 1, 0);
-	}
+	text(fb, W - 5 - text_w(t, 1), y, t, col, 1, 0);
 }
 
-/* The shelf: one show at a time, a still from its first episode, the shows
- * either side hinted at the edges. */
+/* A show's still, halved to 80x64, with its left edge at x (clipped to the
+ * screen); the neighbours (dim) at half brightness. tmp takes the frame. */
+static void card(struct ctx *c, u8 *fb, u8 *tmp, s32 show, s32 x0, s32 dim)
+{
+	u16 *d = (u16 *)fb, *s = (u16 *)tmp;
+	s32 i, x, y;
+	for (i = 0; i < c->nv && c->v[i].show != show; i++)
+		;
+	if (!still(c, i, tmp))
+		return;
+	for (y = 0; y < 64; y++)
+		for (x = 0; x < 80; x++) {
+			u16 p = s[y * 2 * W + x * 2];
+			if (x0 + x < 0 || x0 + x >= W)
+				continue;
+			if (dim)        /* big-endian RGB565: halve each channel */
+				p = BE((BE(p) >> 1) & 0x7bef);
+			d[(y + SHELF_Y) * W + x0 + x] = p;
+		}
+}
+
 static void draw_shelf(struct ctx *c)
 {
-	u8 *fb = backbuf(c);
-	u16 *px = (u16 *)fb;
+	u8 *fb = backbuf(c), *tmp = c->fb[c->back ^ 1];
 	char t[16], *e;
-	s32 x, y, n = ep_count(c), ok = 0;
-	if (video_open(c, ep_video(c, 0))) {
-		ok = read_frame(c, (s32)c->hd.nframes / 8, fb);
-		video_close(c);
+	s32 n = ep_count(c), k;
+	lcd_wait(c);            /* the other buffer is free once it has been sent */
+	fill(fb, 0, 0, W, H, C_BLACK);
+	fill(fb, 39, SHELF_Y - 1, 82, 66, C_ACCENT);
+	fill(fb, 40, SHELF_Y, 80, 64, C_BAR);
+	if (tmp) {
+		if (c->ns > 1)
+			for (k = -1; k <= 1; k += 2)
+				card(c, fb, tmp, (c->shw + k + c->ns) % c->ns, 40 + k * 84, 1);
+		card(c, fb, tmp, c->shw, 40, 0);
 	}
-	if (ok) {
-		/* halve it in place to 80x64, then move it to (40,18) */
-		for (y = 0; y < 64; y++)
-			for (x = 0; x < 80; x++)
-				px[y * W + x] = px[y * 2 * W + x * 2];
-		for (y = 63; y >= 0; y--)
-			for (x = 79; x >= 0; x--)
-				px[(y + 18) * W + x + 40] = px[y * W + x];
-	}
-	fill(fb, 0, 0, W, 18, C_BLACK);
-	fill(fb, 0, 82, W, H - 82, C_BLACK);
-	fill(fb, 0, 18, 40, 64, C_BLACK);
-	fill(fb, 120, 18, 40, 64, C_BLACK);
-	if (!ok)
-		fill(fb, 40, 18, 80, 64, C_BAR);
-	if (c->ns > 1) {            /* the neighbours, as edges of cards */
-		fill(fb, 6, 26, 26, 48, C_DIM);
-		fill(fb, 128, 26, 26, 48, C_DIM);
-	}
-	header(c, fb, "SHOWS", c->shw, c->ns);
-	x = text_w(c->shows[c->shw], 1);
-	text(fb, x > W - 8 ? 4 : (W - x) / 2, 88, c->shows[c->shw], C_WHITE, 1, W - 8);
+	fill(fb, 0, H - 30, W, 30, C_BAR);
+	fill(fb, 0, H - 30, W, 1, C_DIM);
+	text(fb, 5, H - 24, c->shows[c->shw], C_WHITE, 1, W - 10);
 	e = num(t, n, 1);
 	scat(e, n == 1 ? " VIDEO" : " EPISODES");
-	center(fb, 102, t, C_GREY, 1);
+	text(fb, 5, H - 12, t, C_GREY, 1, 0);
+	corner(c, fb, H - 12, c->shw, c->ns, C_GREY);
 	show(c);
 }
 
+#define B_ROWS 4
+#define B_TOP 66
+#define B_ROW 15
 static void draw_list(struct ctx *c)
 {
 	u8 *fb = backbuf(c);
 	s32 i, n = ep_count(c);
 	if (c->sel < c->top)
 		c->top = c->sel;
-	if (c->sel >= c->top + ROWS)
-		c->top = c->sel - ROWS + 1;
-	fill(fb, 0, 0, W, H, C_BLACK);
-	header(c, fb, c->shows[c->shw], c->sel, n);
-	for (i = 0; i < ROWS && c->top + i < n; i++) {
-		s32 k = c->top + i, y = LIST_Y + i * ROW_H;
+	if (c->sel >= c->top + B_ROWS)
+		c->top = c->sel - B_ROWS + 1;
+	/* the middle of the frame (rows 38..88) under the title bar */
+	if (still(c, ep_video(c, c->sel), fb))
+		for (i = 0; i < 51 * W * 2; i++)
+			fb[i + 13 * W * 2] = fb[i + 38 * W * 2];
+	fill(fb, 0, 0, W, 13, C_BAR);
+	fill(fb, 0, 64, W, H - 64, C_BLACK);
+	fill(fb, 0, 64, W, 1, C_DIM);
+	text(fb, 4, 3, c->shows[c->shw], C_ACCENT, 1, W - 40);
+	for (i = 0; i < B_ROWS && c->top + i < n; i++) {
+		s32 k = c->top + i, y = B_TOP + i * B_ROW;
 		u16 fg = C_GREY;
 		if (k == c->sel) {
-			fill(fb, 0, y, W, ROW_H - 1, C_SEL);
+			fill(fb, 0, y, W, B_ROW - 1, C_SEL);
+			fill(fb, 0, y, 2, B_ROW - 1, C_MARK);
 			fg = C_WHITE;
 		}
-		text(fb, 5, y + 3, c->v[ep_video(c, k)].title, fg, 1, W - 10);
+		text(fb, 5, y + 4, c->v[ep_video(c, k)].title, fg, 1, W - 10);
 	}
-	if (n > ROWS) {             /* scroll bar */
-		s32 bh = (ROWS * ROW_H) * ROWS / n, by;
-		if (bh < 6) bh = 6;
-		by = LIST_Y + (ROWS * ROW_H - bh) * c->top / (n - ROWS);
-		fill(fb, W - 2, by, 2, bh, C_DIM);
-	}
+	corner(c, fb, 3, c->sel, n, C_GREY);
 	show(c);
 }
 
