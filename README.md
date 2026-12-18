@@ -14,14 +14,16 @@ image you obtain yourself.
 - ✅ **Firmware fully decrypted & unpacked.** Chip key recovered: `0x3496`.
 - ✅ SD-update path confirmed and characterized (CRC-gated, **not** signature-gated).
 - ✅ Hardware map: ST7735S-family LCD, 160x128, SPI1 on PA07/PA08 ([03](findings/03-hardware-map.md)).
-- ⚠️ Test build v5 flashed over Bluetooth **bricked the speaker** (2026-11-29). Dongle restore pending; never flash without a full flash backup ([04](findings/04-first-flash-and-recovery.md), [05](findings/05-bluetooth-update.md)).
+- ⚠️ Test build v5 flashed over Bluetooth **bricked the speaker** (2026-11-29); restored with the JL USB Updater dongle. Never flash without a full flash backup ([04](findings/04-first-flash-and-recovery.md), [05](findings/05-bluetooth-update.md)).
+- 🎬 **Toovii player**: standalone microSD video player with sound, as a patch on stock v316086 built from your own dump ([player/](player/README.md), [06](findings/06-sd-video-player.md)). Add videos with `tools/toovii-add`.
 
 See [`findings/01-firmware-decrypt.md`](findings/01-firmware-decrypt.md) for the detail.
 
 ## Repo layout
 
 - `findings/` — written conclusions.
-- `tools/` — scripts to reproduce the decrypt (`crcmod.py` shim + `unpack.sh`).
+- `tools/` — scripts to reproduce the decrypt (`crcmod.py` shim + `unpack.sh`), and `toovii-add`, which puts videos on the card.
+- `player/` — the video player (C for the pi32v2 core), its patcher and an offline test.
 - `evidence/` — regenerated string dumps and metadata (no copyrighted binaries).
 
 ## Reproduce the decrypt
