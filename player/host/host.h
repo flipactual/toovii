@@ -9,6 +9,13 @@ void *h_fopen(const char *path, const char *mode);
 int h_fread(void *f, void *buf, u32 len);
 int h_fseek(void *f, int off, int orig);
 int h_fclose(void *f);
+/* the stock folder scan, over the card folder (see host.c) */
+void *fscan(const char *path, const char *args, u32 depth);
+void fscan_release(void *fs);
+void *fselect(void *fs, int mode, int arg);
+int fget_name(void *f, u8 *buf, int len);
+int fget_path(void *f, void *fs, u8 *buf);
+#define FS_COUNT(fs) (*(u16 *)((u8 *)(fs) + 68))
 void *zalloc(u32 n);
 void *h_malloc(u32 n);
 void h_free(void *p);
@@ -23,13 +30,6 @@ void stream_del_entry(void *entry);
 #define DVOL_ENTRY(d) ((void *)((u8 *)(d) + 24))
 extern const u16 host_vol_table[];
 #define VOL_TABLE host_vol_table
-void lcd_cmd(u8 c);
-void lcd_data(u8 d);
-volatile u32 *gpio_out_reg(u32 gpio);
-void lcd_dma_send(void *buf, u32 len);
-int lcd_dma_done(void);
-void lcd_dma_clear(void);
-void lcd_cs(u32 high);
 void backlight_on(void);
 void *file_app_create(const char *name, u8 mix);
 int file_app_open(void *fd);
@@ -46,14 +46,19 @@ u8 saved_brightness(void);
 void *divoom_malloc(u32 n, const char *func, u32 line);
 extern u8 *host_sbuf;
 #define SCREEN_BUF host_sbuf
-extern u8 *host_sbuf2;
-#define SCREEN_BUF2 host_sbuf2
+/* where the loader puts TOOVII.BIN, and the scratch space after it */
+extern u8 *host_code, *host_scratch;
+#define CODE_BASE host_code
+#define SCRATCH host_scratch
+void player_main(void *arg);
+#define BIN_ENTRY(h) player_main
 void imd_wait(void);
 void imd_area(u32 x0, u32 x1, u32 y0, u32 y1);
 void imd_draw(void *buf);
 void wdt_clear(void);
 int os_taskq_accept(int argc, u32 *argv);
-extern struct ctx *host_ctx;
+struct keyq;
+extern struct keyq *host_ctx;
 extern u32 *host_idle;
 #define CTX_SLOT host_ctx
 extern u32 host_bl;

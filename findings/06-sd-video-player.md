@@ -177,7 +177,8 @@ Idle auto-off counter: `[[0x124F70+736]+12]`, reset every second.
 
 ## File format
 
-See `tools/toovii-add`. `VIDEOS/LIBRARY.TXT` lists `Vnnnn.TVV|TITLE`; each
+See `tools/toovii-add`. The card holds `VIDEOS/<Show>/<Episode>.tvv` (no list
+file; see "Loader and folder scan" below). Each
 .TVV is a 512-byte header, raw frames, then the MP3 at a 512-aligned offset.
 Default 12 fps: 480 KB/s from a 1-bit 12 MHz card. The player reads frames in
 4 KB pieces so the MP3 decoder's reads are not held up, shows each frame when
@@ -186,7 +187,7 @@ next one while the current one is on screen.
 
 ## Offline test
 
-`player/host/` builds the same `player.c` on a Mac with stand-ins for the
+`player/host/` builds the same `loader.c` and `player.c` on a Mac with stand-ins for the
 stock functions (simulated clock, card folder, screen dumps, keys and an MP3
 reader at 16 KB/s). It checks the library, playback timing (picture within
 ±20 ms of the sound), pause, seek, volume, next/previous and power off.
@@ -196,7 +197,7 @@ when a stream has no volume stage or a stage outlives its stream.
 
 ## Status 2026-12-17 evening: the player never starts (open)
 
-- The first placement (0x606c864, "the cave") was wrong: that range holds live helpers (0x606c864 has 81 callers, 0x606cc60 has 56). The player now sits in functions that only Divoom's display state machine references (scan: direct calls and branches, every 2-aligned word that points into app.bin, base+offset address forms, tbb/tbh case tables). The regions are listed in player/syms.ld and checked by SHA-1 in mkplayer.py.
+- The first placement (0x606c864, "the cave") was wrong: that range holds live helpers (0x606c864 has 81 callers, 0x606cc60 has 56). The player now sits in functions that only Divoom's display state machine references (scan: direct calls and branches, every 2-aligned word that points into app.bin, base+offset address forms, tbb/tbh case tables). The regions are listed in player/flash.ld (then syms.ld) and checked by SHA-1 in mkplayer.py.
 - Writing: jluboottool `write` erases the whole range first, so a USB error partway through leaves a broken image. Use a resumable 4 KB write (read, compare, erase, write, verify, top-down).
 - Run 5 (p8): plain white screen from power-on, Divoom's volume pop-up (blue, ring with number) on the knob, no sound. Flash read back afterwards: identical to p8.
 - Run 6 (p9, current commit): the start-up marks (SLPOUT/DISPON, then an 8x8 square per step, drawn first thing in player_main) never appear. White screen throughout, so player_main never ran.
@@ -212,3 +213,131 @@ p10: the dm_lcd_queue and stack patches are gone. 0x605cf8a (just after lvgl_tas
 ### Run 7 (p10): it plays, then resets
 
 Library, playback, picture and sound all worked, but the speaker reset 1–5 s into each video, and holding power rebooted it instead of switching off. The LVGL task's loop calls 0x6001824 on every pass, which feeds the hardware watchdog (unlock 0xF2A804, set bit 16 of 0xF2A800); with LVGL gone nothing fed it often enough. It also drains its queue with os_taskq_accept (0x13906e, returns 13 per message). p11 feeds the watchdog in every wait and loop pass, drains the queue, waits 5 s for Divoom's own power-off before forcing one, and starts at no more than 4/16 volume (the knob level is kept across boots, capped there at power-on). Stock caps volume at 16 too (0x60221fe), so the loud beeps were the test clip's full-scale tones at 8/16, not a bypassed limit.
+
+## Loader and folder scan (v21, 2026-12-21: built and tested offline, not yet run on the speaker)
+
+Two changes. The card is laid out by name (`VIDEOS/<Show>/<Episode>.tvv`, no
+`LIBRARY.TXT`), and the player is a file on the card (`TOOVII.BIN`) that a
+small loader in flash reads into RAM, so a new player no longer needs a
+flash write.
+
+### Where the player runs
+
+| RAM | Stock use | Now |
+| --- | --- | --- |
+| 0x107040–0x10EB08 | .data (copied from 0x61af5f0) | same |
+| 0x10EB20–0x136340 | bss, zeroed at boot | same, except the two LVGL buffers below |
+| 0x10FB86, 40960 B | LVGL draw buffer 1 (set at 0x605cf1a) | the screen buffer, the only one |
+| 0x119B86, 40960 B | LVGL draw buffer 2 (its only reference is 0x605cf20) | 0x119B90 TOOVII.BIN (32-byte header, code from 0x119BB0, up to 0x122B80), then 4096 B scratch |
+| 0x136340–0x144340 | RAM code, copied from 0x61b70b8 | same |
+| 0x144380–0x19FB80 | system heap (malloc 0x6152da2) | same |
+| 0x2000000, 2 MB | Divoom's own heap (0x600139c -> 0x6152f02) | the library: one 32 KB block, never freed |
+
+Why buffer 2 is free: LVGL never runs once the ui task is the loader, the
+buffer's address appears once in the image (the `lv_disp_draw_buf_init`
+call), and p10–p20 already used both buffers as the player's two frame
+buffers on the speaker. The player now draws in buffer 1 only and waits for
+each frame to leave before it draws the next (40960 bytes at 24 MHz, 14 ms;
+in the offline test, frame times and sound positions match the two-buffer
+player to within a frame).
+
+Why it can execute: stock start-up (`debug_init` 0x6020e28, called per core
+from 0x602114a and 0x615fd40) limits the program counter to three ranges:
+mask ROM (0x136cb6), flash 0x6000100–0x61AF5F0 (0x136c76) and RAM code
+0x136340–0x144340 (0x136c96(low, high) at 0x6020eb2), then sets bit 4 of
+EMU_CON. The patch turns the call at 0x6020eb2 into a call to `lim_hook`
+(flash), which calls 0x136c96(0x119B90, high): the same range, starting at
+the player. The MPU region debug_init sets on the RAM code range
+(0x6020d42, "Cxrw0rw1rw") is left as it is. No cache step is needed: boot
+copies the RAM code with a plain word loop (0x6000152) and jumps into it,
+and nothing has ever executed from buffer 2 before the loader fills it.
+**Not proven offline:** that the chip accepts a limit that reaches below
+its RAM code and that nothing else forbids executing there. If it does
+not, the speaker resets when the loader jumps to the player (the loader's
+own screens, "INSERT CARD" without a card, would still appear).
+
+### TOOVII.BIN and the loader
+
+`struct bin_hdr` (toovii.h), 8 little-endian words: magic "TVBN", abi 1,
+base 0x119B90, size, FNV-1a of the body, entry offset, ~size, version.
+`player/mkbin.py` writes it from `player.elf` (linked by `ram.ld` at
+0x119BB0; the script refuses a link at any other address or over 36816
+bytes) and `mkbin.py --check` verifies a file.
+
+`loader.c` (1.8 KB in flash, where the display state machine was) is entered
+from the ui task (0x605cff6 `goto loader_main`). It sets the backlight,
+blanks the screen, takes the keys (its own queue, so holding the button
+still switches off), calls power-on-picture-over, then every half second
+tries `fopen("storage/sd1/C/TOOVII.BIN")`. It reads the header onto its
+stack and the body in 4 KB pieces straight to 0x119BB0, and runs it only if
+the header fields, the exact length (one more read must give nothing) and
+the sum are right. No file after 2.5 s: "INSERT CARD / NO TOOVII.BIN
+FOUND". A file that fails: "BAD FILE / TOOVII.BIN ON THE CARD IS DAMAGED.
+COPY IT AGAIN", until that card is taken out. It never returns to Divoom's
+code. `player_key` and the key trampoline stay in flash; the player's state
+begins with the key queue they fill.
+
+### Folder scan
+
+The stock file system is the Jieli SDK's VFS; the FAT operations table is at
+0x616049c (+60 fget_name 0x615a258, +64 fget_path 0x615a5d8, +80 fscan
+0x615b30a, +88 fscan_release 0x615b522, +92 fsel 0x615beba).
+
+| Call | Address | Notes |
+| --- | --- | --- |
+| `fscan(path, args, depth)` | 0x6155436 | returns the scan (104 bytes) or 0; file count is the u16 at +68. Arguments parsed at 0x615536e: `-t<EXT…>` types (`ALL` for all), `-s<n\|t>` sort (none/time only: no name sort), `-r` into folders, `-d` folders too, `-m<dir>` leave one out. Depth up to 9. A folder's files come before its sub-folders (0x615aeaa, 0x615b1ec) |
+| `fselect(scan, 5, n)` | 0x61554e6 | 5 = by number, n from 1: an open file, or 0 (also 0 once the card is out) |
+| `fget_name(file, buf, len)` | 0x615520a | long name: `\U` then UTF-16LE, returns bytes + 2. No long name, or len <= 15: `NAME.EXT` from the 8.3 entry |
+| `fget_path(file, scan, buf)` | 0x6155618 | buffer must be 2048 bytes (all cleared). The folders from the scanned folder down to the file the scan is at: `/`, then each folder and a `/`; a long folder name is `\U`, UTF-16LE and a 16-bit `/` |
+| `fscan_release(scan)` | 0x61551bc | |
+
+Callers that prove the use: Divoom's clock-face scan (0x604b6fc:
+`fscan("storage/sd0/C/clock", "-tALL -sn -r", 9)`, count from +68,
+`fselect(fs, 5, n)`, name read and its `\U` checked, close, release) and its
+SD song list (0x605249e, on `sd1`: scan with `-t… -sn -r -mJL_REC`, loop
+1..count, `fselect(fs, 5, n)`, `fget_name(file, buf, 256)`,
+`fget_path(file, fs, buf2048)`, whose result it splits at 8- and 16-bit
+slashes). The stock path parser (0x61579b0) takes the same forms.
+
+One stock mistake to step around: `fget_name` hands a long name of fewer
+than 7 characters (returned length under 16) to the 8.3 formatter, which
+ruins it. The player then asks again with len 13 and gets the 8.3 name (as
+stock `file_app_create` does with len 15, 0x61993b8), which for so short a
+name is the same in capitals.
+
+The player scans `storage/sd1/C/VIDEOS` with `-tTVV -sn -r`, depth 9, and
+keeps the scan open while the card is in. For each file it reads the name
+and the path, closes it, and stores: scan number, show (the first folder
+under VIDEOS, so season folders inside a show fold into it; a video loose
+in VIDEOS is a show of its own), and the file name without `.tvv` and
+without a leading "`<Show> - `". Names beginning with `.` (macOS's `._`
+files, `.Trashes`) are left out. Shows and episodes are then sorted by name
+with numbers in order. A video is opened by `fselect(scan, 5, number)`,
+never by path, so any name works. The sound decoder still wants a path
+(`file_app_create` 0x619935e opens it itself): it is given TOOVII.BIN's,
+and reads the sound through a second handle from `fselect`, which the
+player closes after `file_app_stop`. The card going is noticed by
+`fselect(scan, 5, 1)` giving 0, once a second.
+
+Names are shown as they are, in the font's capitals: small letters as
+capitals, full-width forms (｜) as ASCII, curly quotes, dashes and … as
+plain ones, accented Latin letters without the accent, anything else `?`.
+The font gained the rest of ASCII punctuation. Long names wrap: three lines
+of 25 on the shelf, two of 19 in the list's title, and the selected episode
+in full (up to five lines) with its neighbours cut at 25.
+
+Room: about 600 videos in the 32 KB block (8 bytes and the name each; 12 KB
+from the system heap if Divoom's heap gives nothing), 200 shows.
+
+### Not proven without the speaker
+
+- Execution at 0x119BB0 after the limit patch (above).
+- `fget_path`'s exact output, read from the disassembly (0x615a352) and from
+  how Divoom's song list splits it; the player accepts either kind of
+  slash and an optional leading `VIDEOS`.
+- That Divoom's heap gives 32 KB to this task (falls back to 12 KB).
+- How long the scan takes on a real card with hundreds of files ("READING
+  THE CARD" shows past 40), and `fselect` by number with a high number.
+- One frame buffer in place of two on the real LCD (14 ms a frame less
+  time to read ahead).
+

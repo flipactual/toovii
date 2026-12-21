@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Builds a Tiivoo-2 flash image with the Toovii player, from your own dump.
+"""Builds a Tiivoo-2 flash image with the Toovii loader, from your own dump.
 
     python3 mkplayer.py --jl ~/jl-misctools/firmware \
         --flash stock-flash.bin --out player-flash.bin [--build out]
@@ -9,15 +9,22 @@ firmware v316086 (the dongle backup). Nothing from Divoom ships in this repo:
 every byte the patch replaces is checked against your dump first, and the
 script stops if any differ.
 
+The loader is all that is flashed: it reads the player itself, TOOVII.BIN,
+from the card each time the speaker starts (build.sh makes both).
+
 What it changes in app.bin (addresses are virtual, file offset + 0x6000100):
-  the player, in pieces (out/parts.txt), over code that only Divoom's
+  the loader, in pieces (out/parts.txt), over code that only Divoom's
              display state machine can reach (regions below)
   0x6049a22  Divoom's display state machine returns at once: no boot logo,
              clock, menus or pop-ups ("r0 = 0; rts")
   0x605cff6  the ui task (lvgl_task, created at 0x6022b0a on a normal boot)
-             goes to player_main once it has set up the LCD driver and its
+             goes to loader_main once it has set up the LCD driver and its
              shared objects ([0x125388..0x125390], made by 0x605cbb6), instead
              of running LVGL
+  0x6020eb2  start-up (debug_init, run by each CPU core) sets the RAM range
+             code may run in through lim_hook, which starts it at the
+             player's code (0x119B90) instead of at Divoom's RAM code
+             (0x136340); the end stays 0x144340
   0x6049566  returns at once: it queues a job for the ui task and waits for
              it forever, and the player never runs those jobs
   0x60016ba  the key scanner hands every key event to the player first
@@ -36,7 +43,8 @@ APPLEN = 1855416
 HEADLEN = 1855640
 VA = 0x6000100          # virtual address of app.bin offset 0
 # Code only the display state machine reaches, and its SHA-1 in v316086.
-# syms.ld places the player's sections inside these.
+# flash.ld places the loader in the first two; the rest are as dead and
+# stay as they are.
 REGIONS = {
     (0x6049A26, 0x604A9EE): "31c01628e85ab56aaa6b9b9d3af92c5d430469e4",
     (0x606CE40, 0x606D194): "0dd82196a953d934e1e2080c3bf91fe5935ff99e",
@@ -59,6 +67,11 @@ def goto4(pc, target):
     assert off % 2 == 0 and -(1 << 22) <= off < (1 << 22), hex(target)
     h = (off // 2) & 0x3FFFFF
     return bytes([0xC0 | (h >> 16), 0xEA]) + struct.pack("<H", h & 0xFFFF)
+
+
+def call6(pc, target):
+    """6-byte pi32v2 'call' (pc-relative, any distance)."""
+    return bytes([0x80, 0xFF]) + struct.pack("<i", target - (pc + 6))
 
 
 def main():
@@ -100,7 +113,8 @@ def main():
             sys.exit("code at %#x is not Divoom v316086's: refusing to patch" % lo)
     edits = [(va, bytes(at(va, len(data))), data) for va, data in parts] + [
         (0x6049A22, bytes.fromhex("7e04e29b"), bytes.fromhex("40208000")),
-        (0x605CFF6, bytes.fromhex("52ee58a0"), goto4(0x605CFF6, syms["player_main"])),
+        (0x605CFF6, bytes.fromhex("52ee58a0"), goto4(0x605CFF6, syms["loader_main"])),
+        (0x6020EB2, bytes.fromhex("80ffde5d11fa"), call6(0x6020EB2, syms["lim_hook"])),
         (0x6049566, bytes.fromhex("7904"), bytes.fromhex("8000")),
         (0x60016BA, bytes.fromhex("6888bfea"), goto4(0x60016BA, syms["key_hook"])),
     ]
@@ -125,8 +139,8 @@ def main():
     assert jl_crc16(bytes(chk[APP:end])) == struct.unpack_from("<H", chk, 0x2022)[0]
     assert jl_crc16(bytes(chk[0x2002:0x2020])) == struct.unpack_from("<H", chk, 0x2000)[0]
     open(a.out + ".app.bin", "wb").write(plain[APP:end])
-    print("wrote %s (player %d bytes in %d parts, entry %#x, key hook %#x)" % (
-        a.out, sum(len(d) for _, d in parts), len(parts), syms["player_main"], syms["key_hook"]))
+    print("wrote %s (loader %d bytes in %d parts, entry %#x, key hook %#x, limit hook %#x)" % (
+        a.out, sum(len(d) for _, d in parts), len(parts), syms["loader_main"], syms["key_hook"], syms["lim_hook"]))
 
 
 if __name__ == "__main__":

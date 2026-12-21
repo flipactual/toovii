@@ -1,131 +1,42 @@
 /*
  * Toovii player: a standalone microSD video player for the Divoom Tiivoo-2.
  *
- * It runs in place of Divoom's screen task ("dm_lcd_queue") inside the stock
- * firmware. Divoom's display state machine is switched off by the patch, so
- * nothing else draws: no boot logo, clock, menus or pop-ups. The player owns
- * the 160x128 screen and every key, plays sound through the stock MP3
- * decoder, and reads its videos from the card's VIDEOS folder.
+ * This file is TOOVII.BIN. The loader in the speaker's flash (loader.c) runs
+ * in place of Divoom's screen task inside the stock firmware, reads this
+ * program from the card into RAM and starts it at player_main. Divoom's
+ * display state machine is switched off by the patch, so nothing else
+ * draws: no boot logo, clock, menus or pop-ups. The player owns the 160x128
+ * screen and every key, and plays sound through the stock MP3 decoder.
  *
- * Card layout (written by tools/toovii-add):
- *   VIDEOS/LIBRARY.TXT   one line per video: "V0001.TVV|TITLE"
- *   VIDEOS/V0001.TVV     header, raw 160x128 RGB565 frames, CBR MP3
+ * Card layout, made by hand in Finder or by tools/toovii-add:
+ *   TOOVII.BIN                         this program
+ *   VIDEOS/<Show>/<Episode>.tvv        one folder per show; header, raw
+ *                                      160x128 RGB565 frames, CBR MP3
+ * There is no list file: the shows are the folders and the episodes are the
+ * .tvv files in them (season folders inside a show are read too), each
+ * sorted by name with numbers in order.
  *
  * Build: player/build.sh (needs the Jieli pi32v2 toolchain). The same file
  * builds on a Mac with -DHOST for the offline test in player/host/.
  */
-typedef unsigned char u8;
-typedef unsigned short u16;
-typedef unsigned int u32;
-typedef int s32;
+#include "toovii.h"
 
-#ifdef HOST
-#include "host/host.h"
-#else
-/* Stock firmware functions. Their addresses are in syms.ld. */
-void *fopen(const char *path, const char *mode);
-int fread(void *f, void *buf, u32 len);
-int fseek(void *f, int off, int orig);
-int fclose(void *f);
-void *zalloc(u32 n);
-void *malloc(u32 n);
-void free(void *p);
-void os_time_dly(u32 ticks);
-u32 timer_get_ms(void);
-void app_audio_set_volume(u8 state, s32 vol, u8 fade);
-s32 app_audio_get_volume(u8 state);
-/* Jieli's digital volume stage (RAM code): the only thing that sets how loud
- * one decoder's stream is. See set_volume. */
-void *dvol_open(const void *cfg);                 /* 0 when out of memory */
-int dvol_set(void *dvol, u32 channels, u32 level);
-void dvol_close(void *dvol);                      /* frees it; takes 0 */
-void stream_del_entry(void *entry);
-#define DVOL_ENTRY(d) ((void *)((u8 *)(d) + 24))
-/* Divoom's music volume curve, 17 gains for levels 0..16, 16384 = full */
-#define VOL_TABLE ((const u16 *)0x60c24f0)
-void lcd_cmd(u8 c);
-void lcd_data(u8 d);
-volatile u32 *gpio_out_reg(u32 gpio);
-/* Divoom's LCD driver ("imd"), as its ui task uses it on a normal boot */
-void imd_wait(void);                              /* until the last frame is sent */
-void imd_area(u32 x0, u32 x1, u32 y0, u32 y1);    /* window for the next draw */
-void imd_draw(void *buf);                         /* starts sending; returns at once */
-/* What LVGL's task loop did besides drawing, which the player must now do */
-void wdt_clear(void);                             /* feeds the hardware watchdog */
-int os_taskq_accept(int argc, u32 *argv);         /* 13 when a message was taken */
-void lcd_dma_send(void *buf, u32 len);
-int lcd_dma_done(void);
-void lcd_dma_clear(void);
-void lcd_cs(u32 high);
-void backlight_on(void);
-void *file_app_create(const char *name, u8 mix);
-int file_app_open(void *fd);
-void file_app_stop(void *fd);
-int file_app_evt(void *priv, int event, int *param);
-void power_on_pic_over(void);
-void divoom_power_off(void);
-void soft_poweroff(u32 arg);
-void hci_connectable_control(u8 en);
-void hci_discoverable_control(u8 en);
-void ble_adv_enable(u8 en);
-void *divoom_malloc(u32 n, const char *func, u32 line);
-void set_brightness(u32 percent);
-u8 saved_brightness(void);
-/* The screen task's own frame buffer (Divoom's init allocates it, 41088 bytes,
- * and sends it once before the task starts): [[0x124F70 + 1080] + 0]. */
-/* The ui task's two 160x128 LVGL draw buffers (set up at 0x605cf1a). LVGL
- * never runs once the player has taken over its task, so they are ours. */
-#define SCREEN_BUF ((u8 *)0x10FB86)
-#define SCREEN_BUF2 ((u8 *)0x119B86)
-#define CTX_SLOT (*(struct ctx *volatile *)0x1252D0)
-/* Backlight level set_brightness last applied (percent). */
-#define BL_LEVEL (*(volatile u32 *)(0x10B100 + 32))
-#define IDLE_STATE (*(u32 **)(0x124F70 + 736))
-/* struct audio_dec_file_app_hdl and struct audio_dec_app_hdl, as the stock code lays them out */
-#define DECP u8 *
-#define FD_DEC(fd) (((u8 **)(fd))[0])
-#define FD_FLAG(fd) (((u32 *)(fd))[2])
-#define FD_FILE(fd) (((void **)(fd))[3])
-#define DEC_TYPE(d) (*(u32 *)((d) + 432))
-#define DEC_EVT(d) (*(void **)((d) + 452))
-#define DEC_HDL(d) (*(void **)((d) + 496))
-#define DEC_OPS(d) (*(const void **)((d) + 500))
-#endif
-
-#include "font.h"
-
-#define W 160
-#define H 128
-#define FRAME (W * H * 2)
-#define MAGIC 0x54565631        /* "TVV1" */
-#define MAX_VIDEOS 200
-#define LIB_MAX 12288
+#define VDIR "storage/sd1/C/VIDEOS"
+#define SCAN_ARGS "-tTVV -sn -r"    /* .tvv files, in the card's order, folders inside folders too */
+#define SCAN_DEPTH 9
+#define LIB_BYTES 32768             /* names and the list of videos: about 600 */
+#define LIB_SMALL 12288
+#define MAX_SHOWS 200
+#define NAME_MAX 127
 #define CHUNK 4096
-#define DIR "storage/sd1/C/VIDEOS/"
 #define VOL_MAX 16
 #define VOL_START (VOL_MAX / 4)   /* highest level at power-on */
 #define OSD_MS 2500
 
-/* RGB565, stored big-endian: the panel takes the high byte first. */
-#define RGB(r, g, b) ((((r) & 0xf8) << 8) | (((g) & 0xfc) << 3) | ((b) >> 3))
-#define BE(c) ((u16)((((c) & 0xff) << 8) | ((c) >> 8)))
-#define C_BLACK BE(RGB(0, 0, 0))
-#define C_WHITE BE(RGB(255, 255, 255))
-#define C_GREY BE(RGB(150, 150, 150))
-#define C_DIM BE(RGB(70, 70, 70))
-#define C_BAR BE(RGB(0, 0, 0))
-#define C_ACCENT BE(RGB(240, 240, 240))
-#define C_MARK BE(RGB(240, 110, 30))      /* Sony-style orange, used sparingly */
-#define C_SEL BE(RGB(60, 60, 60))
-
-enum { K_IO = 0, K_AD = 1, K_RDEC = 6 };
-enum { E_CLICK = 0, E_LONG = 1, E_HOLD = 2, E_UP = 3, E_DOUBLE = 4, E_TRIPLE = 5 };
 enum {
 	A_NONE, A_UP, A_DOWN, A_LEFT, A_RIGHT, A_OK, A_BACK,
 	A_NEXT, A_PREV, A_VOLDN, A_MUTE, A_VOLUP, A_POWER   /* knob(): down, mute, up in a row */
 };
-
-struct key_event { u8 init; u8 type; u16 event; u32 value; };
 
 /* Video file header, little-endian, 512 bytes on disk (first 128 used). */
 struct tvv {
@@ -153,7 +64,9 @@ struct aops {
 	int (*len)(struct ahdl *h);
 };
 
-struct video { char *name; char *title; u8 show; };
+/* A video: its number in the folder scan, and where its show's name and its
+ * own are in the library block. */
+struct ep { u16 num, show, name, spare; };
 
 /* What dvol_open copies (16 bytes), and what a decoder hands its event
  * callback while it builds its stream (event 10). */
@@ -161,12 +74,9 @@ struct dvol_cfg { u8 level, max, channels, fade; u16 fade_points, fade_step; con
 struct stream_list { void **entry; u16 n, max; };
 
 struct ctx {
-	u32 magic;
-	volatile u8 kh, kt;
-	u32 kq[16];
-	u32 lastk;              /* TEST: last raw key, shown in the library */
-	u8 *fb[2];
-	u8 back;
+	struct keyq k;          /* first: the loader's player_key fills it */
+	u32 lastk;              /* last raw key; a change redraws the menu */
+	u8 *fb;                 /* the screen buffer; there is one */
 	u8 dma;
 	u32 start_ms;
 	u32 house_ms;
@@ -174,11 +84,12 @@ struct ctx {
 	u8 bt_n;
 	s32 vol;
 	u8 mute;                /* the knob's press: level 0 until it is pressed or turned */
-	/* library */
-	char *lib;
-	struct video v[MAX_VIDEOS];
+	/* library: names grow up from the start of lib, videos down from its end */
+	void *fs;               /* the open scan of VIDEOS; videos are opened through it */
+	u8 *lib;
+	u32 lib_size, lib_used;
 	s32 nv;
-	char *shows[MAX_VIDEOS];  /* show names, in order of first appearance */
+	u16 sfirst[MAX_SHOWS + 1];  /* each show's first video; they are sorted */
 	s32 ns;
 	s32 shw;                  /* the show on the shelf */
 	s32 sel;                  /* the episode within it */
@@ -186,13 +97,15 @@ struct ctx {
 	u32 vol_until;            /* the menu shows the volume until then */
 	/* playback */
 	void *vf;
+	u16 cur;                /* scan number of the open video */
 	struct tvv hd;
 	void *afd;
+	void *af;               /* the decoder's own handle on the video, for its sound */
 	void *dvol;             /* the volume stage of the sound that is open */
 	struct ahdl ah;
 	volatile u8 a_end;
-	volatile u8 a_err;
-	u8 bright;          /* backlight percent we keep */    /* 1 decoder not created, 7 decoder failed to start */
+	volatile u8 a_err;      /* 1 decoder not created, 7 decoder failed to start */
+	u8 bright;              /* backlight percent we keep */
 	u8 paused;
 	u32 clk_ms;         /* wall time at which clk_pos was true */
 	u32 clk_pos;        /* playback position at clk_ms */
@@ -201,8 +114,9 @@ struct ctx {
 	s32 shown, loaded;
 	u32 osd_until;
 	u8 osd_drawn;
-	char path[64];
 };
+#define EP(c, i) (((struct ep *)((c)->lib + (c)->lib_size))[-1 - (i)])
+#define STR(c, off) ((char *)(c)->lib + (off))
 
 static u32 now(void) { return timer_get_ms(); }
 /* The ui task fed the watchdog on every pass of its loop; nothing else feeds
@@ -220,14 +134,6 @@ static void sleep_ms(u32 ms)
 	u32 t = now();
 	while (now() - t < ms)
 		nap();
-}
-
-static u32 slen(const char *s)
-{
-	u32 n = 0;
-	while (s[n])
-		n++;
-	return n;
 }
 
 static char *scat(char *d, const char *s)
@@ -263,72 +169,45 @@ static void lcd_send(u8 *buf)
 	imd_draw(buf);
 }
 
-static void lcd_push(struct ctx *c, u8 *buf)
-{
-	lcd_wait(c);
-	lcd_send(buf);
-	c->dma = 1;
-}
-
+/* The buffer to draw in, once the last frame has left it. */
 static u8 *backbuf(struct ctx *c)
 {
-	if (!c->fb[1])
-		lcd_wait(c);    /* one buffer: let the last frame finish sending */
-	return c->fb[c->back];
+	lcd_wait(c);
+	return c->fb;
 }
 
 static void show(struct ctx *c)
 {
-	lcd_push(c, c->fb[c->back]);
-	if (c->fb[1])
-		c->back ^= 1;
+	lcd_wait(c);
+	lcd_send(c->fb);
+	c->dma = 1;
 }
 
-static void fill(u8 *fb, s32 x, s32 y, s32 w, s32 h, u16 col)
+/*
+ * Draws s in lines of at most n characters, 10 px apart, broken at spaces,
+ * at most max lines. Returns the number of lines; with fb 0 it only counts.
+ */
+static s32 wrap(u8 *fb, s32 x, s32 y, const char *s, u16 col, s32 n, s32 max)
 {
-	s32 i, j;
-	if (x < 0) { w += x; x = 0; }
-	if (y < 0) { h += y; y = 0; }
-	if (x + w > W) w = W - x;
-	if (y + h > H) h = H - y;
-	for (j = 0; j < h; j++) {
-		u16 *p = (u16 *)(fb + ((y + j) * W + x) * 2);
-		for (i = 0; i < w; i++)
-			p[i] = col;
+	s32 lines = 0;
+	while (*s && lines < max) {
+		s32 cut = (s32)slen(s), i;
+		if (cut > n) {
+			cut = n;
+			for (i = n; i > 0; i--)
+				if (s[i] == ' ') {
+					cut = i;
+					break;
+				}
+		}
+		if (fb)
+			text(fb, x, y + lines * 10, s, col, 1, cut);
+		lines++;
+		s += cut;
+		while (*s == ' ')
+			s++;
 	}
-}
-
-/* Draws text in the 5x7 font, 6 px per character at scale 1. */
-static s32 text(u8 *fb, s32 x, s32 y, const char *s, u16 col, s32 sc, s32 maxw)
-{
-	s32 x0 = x;
-	while (*s) {
-		u8 ch = (u8)*s++;
-		const u8 *g;
-		s32 cx, cy;
-		if (ch >= 'a' && ch <= 'z')
-			ch -= 32;
-		if (ch >= 4 && (ch < 32 || ch >= 96))
-			ch = ' ';
-		if (ch >= 32)
-			ch -= 28;           /* font5x7 holds 0..3, then 32..95 */
-		if (maxw && x + 6 * sc - x0 > maxw)
-			break;
-		g = font5x7 + ch * 5;
-		for (cx = 0; cx < 5; cx++)
-			for (cy = 0; cy < 7; cy++)
-				if (g[cx] & (1 << cy))
-					fill(fb, x + cx * sc, y + cy * sc, sc, sc, col);
-		x += 6 * sc;
-	}
-	return x;
-}
-
-static s32 text_w(const char *s, s32 sc) { return (s32)slen(s) * 6 * sc - sc; }
-
-static void center(u8 *fb, s32 y, const char *s, u16 col, s32 sc)
-{
-	text(fb, (W - text_w(s, sc)) / 2, y, s, col, sc, 0);
+	return lines;
 }
 
 static void message(struct ctx *c, const char *big, const char *l1, const char *l2)
@@ -363,25 +242,6 @@ static char *clock_str(char *d, u32 ms)
 }
 
 /* ---------- keys ---------- */
-
-/*
- * Called from the stock key scanner for every key event, through the
- * trampoline in stub.s. Returns 0 to keep the event from Divoom.
- */
-int player_key(struct key_event *e)
-{
-	struct ctx *c = CTX_SLOT;
-	u8 h, n;
-	if (!c || c->magic != MAGIC)
-		return 1;
-	h = c->kh;
-	n = (h + 1) & 15;
-	if (n != c->kt) {
-		c->kq[h] = ((u32)e->type << 16) | ((u32)(e->event & 0xff) << 8) | (e->value & 0xff);
-		c->kh = n;
-	}
-	return 0;
-}
 
 static s32 key_action(u32 k)
 {
@@ -424,10 +284,10 @@ static void power_off(struct ctx *c);
 
 static s32 next_action(struct ctx *c)
 {
-	while (c->kt != c->kh) {
-		u32 k = c->kq[c->kt];
+	while (c->k.kt != c->k.kh) {
+		u32 k = c->k.kq[c->k.kt];
 		s32 a;
-		c->kt = (c->kt + 1) & 15;
+		c->k.kt = (c->k.kt + 1) & 15;
 		a = key_action(k);
 		c->lastk = k | 0x80000000;
 		if (a == A_POWER) {
@@ -548,7 +408,7 @@ static const struct dvol_cfg dvol_cfg = { 0, VOL_MAX, 2, 1, 5, 10, VOL_TABLE, 0 
  */
 static int a_evt(void *priv, int ev, int *param)
 {
-	struct ctx *c = CTX_SLOT;
+	struct ctx *c = (struct ctx *)CTX_SLOT;
 	void *d = c->dvol;
 	if (ev == 10) {
 		struct stream_list *s = (struct stream_list *)param;
@@ -577,6 +437,10 @@ static void audio_stop(struct ctx *c)
 		file_app_stop(c->afd);
 		c->afd = 0;
 	}
+	if (c->af) {
+		fclose(c->af);
+		c->af = 0;
+	}
 }
 
 /* Starts the sound at pos_ms, rounded down to an MP3 frame. Returns that position. */
@@ -585,7 +449,7 @@ static u32 audio_start(struct ctx *c, u32 pos_ms)
 	struct tvv *hd = &c->hd;
 	u32 fus8 = hd->afr_us / 8, idx;
 	DECP dec;
-	void *fd, *d;
+	void *fd, *d, *af;
 	audio_stop(c);
 	c->a_end = 1;
 	c->a_err = 0;
@@ -597,15 +461,26 @@ static u32 audio_start(struct ctx *c, u32 pos_ms)
 		return pos_ms;
 	/* No volume stage, no sound: without one it would play at full scale. */
 	d = dvol_open(&dvol_cfg);
-	fd = d ? file_app_create(c->path, 1) : 0;
+	/*
+	 * The stock decoder opens a file by its path (0x619935e). A video is
+	 * opened through the folder scan instead, since its name can hold
+	 * anything, so the decoder is given the one file that is on the card
+	 * for certain, and reads the sound through a handle of ours (it only
+	 * ever reads through the ops set below).
+	 */
+	af = d ? fselect(c->fs, FSEL_BY_NUMBER, c->cur) : 0;
+	fd = af ? file_app_create(BIN_PATH, 1) : 0;
 	if (!fd) {
+		if (af)
+			fclose(af);
 		dvol_close(d);
 		c->a_err = 1;
 		return pos_ms;
 	}
 	c->dvol = d;
 	dvol_set(d, 0xffff, c->mute ? 0 : c->vol);
-	c->ah.f = FD_FILE(fd);
+	c->af = af;
+	c->ah.f = af;
 	/* The decoder asks for its data by address, counting from 0
 	 * (mp3_input_data, 0x60e90b8, through the seek op), so what it is
 	 * given as the file is the sound from this place on. */
@@ -651,17 +526,86 @@ static void set_volume(struct ctx *c, s32 v)
 
 /* ---------- library ---------- */
 
-static void lib_free(struct ctx *c)
-{
-	if (c->lib)
-		free(c->lib);
-	c->lib = 0;
-	c->nv = 0;
-}
-
 static int video_open(struct ctx *c, s32 i);
 static void video_close(struct ctx *c);
 static int read_frame(struct ctx *c, s32 f, u8 *buf);
+static void housekeeping(struct ctx *c);
+
+static void lib_free(struct ctx *c)
+{
+	video_close(c);
+	if (c->fs)
+		fscan_release(c->fs);
+	c->fs = 0;
+	c->nv = 0;
+	c->ns = 0;
+}
+
+/*
+ * One character of a name as the font can draw it. Names are never changed
+ * beyond this: small letters become capitals, a few characters become the
+ * ASCII one they look like, and anything else becomes '?'.
+ */
+static u8 glyph(u32 u)
+{
+	/* U+00C0..U+00DF, and with 32 more the small ones */
+	static const char latin[] = "AAAAAAACEEEEIIIIDNOOOOOXOUUUUYTS";
+	if (u >= 0xFF01 && u <= 0xFF5E)
+		u -= 0xFEE0;                    /* full-width forms */
+	if (u >= 'a' && u <= 'z')
+		u -= 32;
+	if (u >= 32 && u < 127)
+		return (u8)u;
+	if (u == 0xF7)
+		return '/';
+	if (u == 0xFF)
+		return 'Y';
+	if (u >= 0xE0 && u <= 0xFE)
+		u -= 32;
+	if (u >= 0xC0 && u <= 0xDF)
+		return latin[u - 0xC0];
+	if (u == 0x2018 || u == 0x2019 || u == 0x2032)
+		return '\'';
+	if (u == 0x201C || u == 0x201D || u == 0x2033)
+		return '"';
+	if (u >= 0x2010 && u <= 0x2015)
+		return '-';
+	if (u == 0x2026)
+		return '.';
+	if (u == 0xA0)
+		return ' ';
+	return '?';
+}
+
+/*
+ * Reads one name as the stock file code writes them (fget_name 0x615a258,
+ * fget_path 0x615a352): "\U" and then UTF-16 up to a 16-bit '/' or 0 for a
+ * long name, plain bytes up to '/' or 0 for a short one. The name goes to
+ * out in the font's characters. Returns where the next name starts, or 0
+ * after the last.
+ */
+static const u8 *name_in(const u8 *p, char *out)
+{
+	s32 n = 0, wide = p[0] == '\\' && p[1] == 'U';
+	u32 u;
+	if (wide)
+		p += 2;
+	for (;;) {
+		u = *p++;
+		if (wide)
+			u |= (u32)*p++ << 8;
+		if (!u || u == '/')
+			break;
+		if (!wide && u >= 128)
+			u = 0xFFFD;                 /* a short name in some code page */
+		if (u >= 0xD800 && u < 0xDC00 && wide && (p[1] & 0xFC) == 0xDC)
+			p += 2;                     /* two units, one character */
+		if (n < NAME_MAX)
+			out[n++] = (char)glyph(u);
+	}
+	out[n] = 0;
+	return u ? p : 0;
+}
 
 static s32 same(const char *a, const char *b)
 {
@@ -670,86 +614,200 @@ static s32 same(const char *a, const char *b)
 	return *a == *b;
 }
 
-/* Returns -1 when there is no card (or no VIDEOS/LIBRARY.TXT), else the count.
- * Lines are NAME|SHOW|EPISODE, or NAME|TITLE for a one-video show. */
+static s32 digit(char ch) { return ch >= '0' && ch <= '9'; }
+
+/* Orders names with their numbers in order: "EP 2" before "EP 10". */
+static s32 natcmp(const char *a, const char *b)
+{
+	for (;;) {
+		if (digit(*a) && digit(*b)) {
+			s32 d = 0;
+			while (*a == '0' && digit(a[1]))
+				a++;
+			while (*b == '0' && digit(b[1]))
+				b++;
+			while (digit(*a) && digit(*b)) {
+				if (!d)
+					d = *a - *b;
+				a++, b++;
+			}
+			if (digit(*a))
+				return 1;
+			if (digit(*b))
+				return -1;
+			if (d)
+				return d;
+			continue;
+		}
+		if (*a != *b)
+			return (s32)(u8)*a - (s32)(u8)*b;
+		if (!*a)
+			return 0;
+		a++, b++;
+	}
+}
+
+/* Puts a name in the library block; 0 when it is full. */
+static u32 lib_str(struct ctx *c, const char *s)
+{
+	u32 n = slen(s) + 1, at = c->lib_used, i;
+	if (at + n + ((u32)c->nv + 1) * sizeof(struct ep) > c->lib_size)
+		return 0;
+	for (i = 0; i < n; i++)
+		c->lib[at + i] = (u8)s[i];
+	c->lib_used = at + n;
+	return at;
+}
+
+/* One video of the scan: its show is the folder it is in, its name the file's. */
+static void lib_add(struct ctx *c, u32 num)
+{
+	u8 *path = SCRATCH, *raw = SCRATCH + 2048;
+	char name[NAME_MAX + 1], shw[NAME_MAX + 1];
+	const u8 *p;
+	u32 i, so, no;
+	s32 n;
+	void *f = fselect(c->fs, FSEL_BY_NUMBER, (int)num);
+	if (!f)
+		return;
+	for (i = 0; i < SCRATCH_SIZE; i++)
+		SCRATCH[i] = 0;
+	/* stock fget_name mangles a long name of under 7 characters (it takes
+	 * "\U" and 12 bytes for a short name, 0x615a274): ask for the short
+	 * name then, which for so few characters is the same in capitals */
+	n = fget_name(f, raw, 1024);
+	if (n < 16 && raw[0] == '\\' && raw[1] == 'U') {
+		for (i = 0; i < 32; i++)
+			raw[i] = 0;
+		fget_name(f, raw, 13);
+	}
+	/* the folders from VIDEOS down to the file, for the file the scan is at */
+	fget_path(f, c->fs, path);
+	fclose(f);
+	name_in(raw, name);
+	if (!name[0] || name[0] == '.')
+		return;                     /* macOS leaves "._name" files beside the real ones */
+	for (i = slen(name); i > 0 && name[i] != '.'; i--)
+		;
+	if (i > 0)
+		name[i] = 0;                /* without ".TVV" */
+	p = path + (path[0] == '/');
+	p = name_in(p, shw);
+	if (p && same(shw, "VIDEOS")) {
+		char sub[NAME_MAX + 1];
+		name_in(p, sub);
+		if (sub[0])
+			for (i = 0; i <= NAME_MAX; i++)
+				shw[i] = sub[i];
+	}
+	if (shw[0] == '.')
+		return;
+	if (!shw[0]) {
+		/* a video in VIDEOS itself is a show of one */
+		so = no = lib_str(c, name);
+	} else {
+		/* "SHOW - S01E02 - TITLE" in the folder SHOW: the list has the
+		 * show's name above it already */
+		const char *e = name;
+		u32 k = slen(shw);
+		for (i = 0; i < k && name[i] == shw[i]; i++)
+			;
+		if (i == k && name[k] == ' ' && name[k + 1] == '-' && name[k + 2] == ' ' && name[k + 3])
+			e = name + k + 3;
+		so = c->nv && same(STR(c, EP(c, c->nv - 1).show), shw) ? EP(c, c->nv - 1).show : lib_str(c, shw);
+		no = so ? lib_str(c, e) : 0;
+	}
+	if (!so || !no)
+		return;                     /* the block is full: the rest is left out */
+	EP(c, c->nv).num = (u16)num;
+	EP(c, c->nv).show = (u16)so;
+	EP(c, c->nv).name = (u16)no;
+	c->nv++;
+}
+
+static s32 ep_before(struct ctx *c, struct ep *a, struct ep *b)
+{
+	s32 d = natcmp(STR(c, a->show), STR(c, b->show));
+	if (!d)
+		d = natcmp(STR(c, a->name), STR(c, b->name));
+	return d < 0 || (!d && a->num < b->num);
+}
+
+/*
+ * Reads the card: -1 when there is none, else the number of videos.
+ * The stock scan (fscan 0x6155436) lists every .tvv under VIDEOS in the
+ * card's own order; each is opened by its number in that list, never by a
+ * path. The scan stays open until the card goes or is read again.
+ */
 static s32 lib_load(struct ctx *c)
 {
 	void *f;
-	s32 n, i, k;
-	char *p, *end;
+	s32 i, j, total;
 	lib_free(c);
-	c->ns = 0;
-	f = fopen(DIR "LIBRARY.TXT", "r");
-	if (!f)
-		return -1;
-	c->lib = malloc(LIB_MAX + 1);
-	if (!c->lib) {
+	c->lib_used = 1;                /* offset 0 means "none" */
+	c->sel = 0;
+	c->top = 0;
+	c->fs = fscan(VDIR, SCAN_ARGS, SCAN_DEPTH);
+	if (!c->fs) {
+		/* no VIDEOS folder, or no card at all? */
+		f = fopen(BIN_PATH, "r");
+		if (!f)
+			return -1;
 		fclose(f);
-		return -1;
+		return 0;
 	}
-	n = fread(f, c->lib, LIB_MAX);
-	fclose(f);
-	if (n < 0)
-		n = 0;
-	c->lib[n] = 0;
-	p = c->lib;
-	end = c->lib + n;
-	i = 0;
-	while (p < end && i < MAX_VIDEOS) {
-		char *line = p, *bar = 0, *bar2 = 0, *show;
-		while (p < end && *p != '\n' && *p != '\r') {
-			if (*p == '|') {
-				if (!bar)
-					bar = p;
-				else if (!bar2)
-					bar2 = p;
-			}
-			p++;
-		}
-		while (p < end && (*p == '\n' || *p == '\r'))
-			*p++ = 0;
-		if (*line == '#' || !bar || bar == line)
+	total = FS_COUNT(c->fs);
+	if (total > 40)
+		message(c, "READING", "THE CARD", 0);
+	for (i = 1; i <= total; i++) {
+		housekeeping(c);
+		lib_add(c, (u32)i);
+	}
+	/* shows by name, and each show's episodes by name */
+	for (i = 1; i < c->nv; i++) {
+		struct ep e = EP(c, i);
+		for (j = i; j > 0 && ep_before(c, &e, &EP(c, j - 1)); j--)
+			EP(c, j) = EP(c, j - 1);
+		EP(c, j) = e;
+		if (!(i & 31))
+			housekeeping(c);
+	}
+	for (i = 0; i < c->nv; i++) {
+		if (i && same(STR(c, EP(c, i).show), STR(c, EP(c, i - 1).show)))
 			continue;
-		*bar = 0;
-		if (bar2)
-			*bar2 = 0;
-		c->v[i].name = line;
-		show = bar[1] ? bar + 1 : line;
-		c->v[i].title = bar2 && bar2[1] ? bar2 + 1 : show;
-		for (k = 0; k < c->ns && !same(c->shows[k], show); k++)
-			;
-		if (k == c->ns)
-			c->shows[c->ns++] = show;
-		c->v[i].show = (u8)k;
-		i++;
+		if (c->ns == MAX_SHOWS) {
+			c->nv = i;
+			break;
+		}
+		c->sfirst[c->ns++] = (u16)i;
 	}
-	c->nv = i;
+	c->sfirst[c->ns] = (u16)c->nv;
 	if (c->shw >= c->ns)
 		c->shw = 0;
-	return i;
+	if (!c->nv)
+		lib_free(c);
+	return c->nv;
 }
 
 /* Episodes of the show on the shelf: how many, and which video the k-th is. */
 static s32 ep_count(struct ctx *c)
 {
-	s32 i, n = 0;
-	for (i = 0; i < c->nv; i++)
-		n += c->v[i].show == c->shw;
-	return n;
+	return c->sfirst[c->shw + 1] - c->sfirst[c->shw];
 }
 
 static s32 ep_video(struct ctx *c, s32 k)
 {
-	s32 i;
-	for (i = 0; i < c->nv; i++)
-		if (c->v[i].show == c->shw && k-- == 0)
-			return i;
-	return 0;
+	return c->sfirst[c->shw] + k;
 }
 
-/* Design B. Shows: the first episode's still fills the screen, a band at the
- * bottom names the show. Episodes: the selected episode's still across the
- * top half, the list below. */
+static const char *show_name(struct ctx *c, s32 show)
+{
+	return STR(c, EP(c, c->sfirst[show]).show);
+}
+
+/* Shows: a shelf of stills, the one in the middle named in a band at the
+ * bottom. Episodes: the selected episode's still across the top half, the
+ * list below. */
 #define SHELF_Y 17
 static s32 still(struct ctx *c, s32 v, u8 *fb)
 {
@@ -778,45 +836,56 @@ static void corner(struct ctx *c, u8 *fb, s32 y, s32 pos, s32 n, u16 col)
 	text(fb, W - 5 - text_w(t, 1), y, t, col, 1, 0);
 }
 
-/* A show's still, halved to 80x64, with its left edge at x (clipped to the
- * screen); the neighbours (dim) at half brightness. tmp takes the frame. */
-static void card(struct ctx *c, u8 *fb, u8 *tmp, s32 show, s32 x0, s32 dim)
+/*
+ * A show's still, halved to 80x64, with its left edge at x0 (clipped to the
+ * screen); the neighbours (dim) at half brightness. The frame comes off the
+ * card twelve rows at a time through the scratch space, since the screen
+ * buffer is the only one.
+ */
+#define BAND 12
+static void card(struct ctx *c, u8 *fb, s32 show, s32 x0, s32 dim)
 {
-	u16 *d = (u16 *)fb, *s = (u16 *)tmp;
-	s32 i, x, y;
-	for (i = 0; i < c->nv && c->v[i].show != show; i++)
-		;
-	if (!still(c, i, tmp))
+	u16 *d = (u16 *)fb, *s = (u16 *)SCRATCH;
+	s32 x, y = 0, r;
+	if (!video_open(c, c->sfirst[show]))
 		return;
-	for (y = 0; y < 64; y++)
-		for (x = 0; x < 80; x++) {
-			u16 p = s[y * 2 * W + x * 2];
-			if (x0 + x < 0 || x0 + x >= W)
-				continue;
-			if (dim)        /* big-endian RGB565: halve each channel */
-				p = BE((BE(p) >> 1) & 0x7bef);
-			d[(y + SHELF_Y) * W + x0 + x] = p;
+	if (!fseek(c->vf, c->hd.frame_off + (c->hd.nframes / 8) * FRAME, 0))
+		while (y < H) {
+			s32 rows = H - y < BAND ? H - y : BAND;
+			if (fread(c->vf, s, rows * W * 2) != rows * W * 2)
+				break;
+			for (r = 0; r < rows; r += 2)
+				for (x = 0; x < 80; x++) {
+					u16 p = s[r * W + x * 2];
+					if (x0 + x < 0 || x0 + x >= W)
+						continue;
+					if (dim)        /* big-endian RGB565: halve each channel */
+						p = BE((BE(p) >> 1) & 0x7bef);
+					d[((y + r) / 2 + SHELF_Y) * W + x0 + x] = p;
+				}
+			y += rows;
 		}
+	video_close(c);
 }
 
 static void draw_shelf(struct ctx *c)
 {
-	u8 *fb = backbuf(c), *tmp = c->fb[c->back ^ 1];
+	u8 *fb = backbuf(c);
+	const char *name = show_name(c, c->shw);
 	char t[16], *e;
-	s32 n = ep_count(c), k;
-	lcd_wait(c);            /* the other buffer is free once it has been sent */
+	s32 n = ep_count(c), k, y;
 	fill(fb, 0, 0, W, H, C_BLACK);
 	fill(fb, 39, SHELF_Y - 1, 82, 66, C_ACCENT);
 	fill(fb, 40, SHELF_Y, 80, 64, C_BAR);
-	if (tmp) {
-		if (c->ns > 1)
-			for (k = -1; k <= 1; k += 2)
-				card(c, fb, tmp, (c->shw + k + c->ns) % c->ns, 40 + k * 84, 1);
-		card(c, fb, tmp, c->shw, 40, 0);
-	}
-	fill(fb, 0, H - 30, W, 30, C_BAR);
-	fill(fb, 0, H - 30, W, 1, C_DIM);
-	text(fb, 5, H - 24, c->shows[c->shw], C_WHITE, 1, W - 10);
+	if (c->ns > 1)
+		for (k = -1; k <= 1; k += 2)
+			card(c, fb, (c->shw + k + c->ns) % c->ns, 40 + k * 84, 1);
+	card(c, fb, c->shw, 40, 0);
+	/* the name in full: up to three lines of 25 */
+	y = wrap(0, 0, 0, name, 0, 25, 3) > 2 ? H - 46 : H - 40;
+	fill(fb, 0, y, W, H - y, C_BAR);
+	fill(fb, 0, y, W, 1, C_DIM);
+	wrap(fb, 5, y + (wrap(0, 0, 0, name, 0, 25, 3) == 1 ? 6 : 3), name, C_WHITE, 25, 3);
 	e = num(t, n, 1);
 	scat(e, n == 1 ? " VIDEO" : " EPISODES");
 	text(fb, 5, H - 12, t, C_GREY, 1, 0);
@@ -824,34 +893,48 @@ static void draw_shelf(struct ctx *c)
 	show(c);
 }
 
-#define B_ROWS 4
+/*
+ * The list: a line each, cut at 25 characters, except the selected episode,
+ * whose name is shown in full on as many lines as it needs (up to five,
+ * which is the whole list).
+ */
 #define B_TOP 66
 #define B_ROW 15
+#define B_CHARS 25
+static s32 row_h(struct ctx *c, s32 k)
+{
+	if (k != c->sel)
+		return B_ROW;
+	return B_ROW - 10 + 10 * wrap(0, 0, 0, STR(c, EP(c, ep_video(c, k)).name), 0, B_CHARS, 5);
+}
+
 static void draw_list(struct ctx *c)
 {
 	u8 *fb = backbuf(c);
-	s32 i, n = ep_count(c);
+	const char *name = show_name(c, c->shw);
+	s32 i, k, y, n = ep_count(c), bar;
 	if (c->sel < c->top)
 		c->top = c->sel;
-	if (c->sel >= c->top + B_ROWS)
-		c->top = c->sel - B_ROWS + 1;
+	while (B_TOP + (c->sel - c->top) * B_ROW + row_h(c, c->sel) > H)
+		c->top++;
 	/* the middle of the frame (rows 38..88) under the title bar */
 	if (still(c, ep_video(c, c->sel), fb))
 		for (i = 0; i < 51 * W * 2; i++)
 			fb[i + 13 * W * 2] = fb[i + 38 * W * 2];
-	fill(fb, 0, 0, W, 13, C_BAR);
+	bar = wrap(0, 0, 0, name, 0, 19, 2) > 1 ? 23 : 13;
+	fill(fb, 0, 0, W, bar, C_BAR);
 	fill(fb, 0, 64, W, H - 64, C_BLACK);
 	fill(fb, 0, 64, W, 1, C_DIM);
-	text(fb, 4, 3, c->shows[c->shw], C_ACCENT, 1, W - 40);
-	for (i = 0; i < B_ROWS && c->top + i < n; i++) {
-		s32 k = c->top + i, y = B_TOP + i * B_ROW;
-		u16 fg = C_GREY;
+	wrap(fb, 4, 3, name, C_ACCENT, 19, 2);
+	for (k = c->top, y = B_TOP; k < n && y + row_h(c, k) <= H; y += row_h(c, k), k++) {
+		const char *t = STR(c, EP(c, ep_video(c, k)).name);
 		if (k == c->sel) {
-			fill(fb, 0, y, W, B_ROW - 1, C_SEL);
-			fill(fb, 0, y, 2, B_ROW - 1, C_MARK);
-			fg = C_WHITE;
+			fill(fb, 0, y, W, row_h(c, k) - 1, C_SEL);
+			fill(fb, 0, y, 2, row_h(c, k) - 1, C_MARK);
+			wrap(fb, 5, y + 4, t, C_WHITE, B_CHARS, 5);
+		} else {
+			text(fb, 5, y + 4, t, C_GREY, 1, B_CHARS);
 		}
-		text(fb, 5, y + 4, c->v[ep_video(c, k)].title, fg, 1, W - 10);
 	}
 	corner(c, fb, 3, c->sel, n, C_GREY);
 	show(c);
@@ -964,10 +1047,11 @@ static void video_close(struct ctx *c)
 static int video_open(struct ctx *c, s32 i)
 {
 	struct tvv *hd = &c->hd;
-	char *e = scat(c->path, DIR);
-	scat(e, c->v[i].name);
 	video_close(c);
-	c->vf = fopen(c->path, "r");
+	if (!c->fs)
+		return 0;
+	c->cur = EP(c, i).num;
+	c->vf = fselect(c->fs, FSEL_BY_NUMBER, c->cur);
 	if (!c->vf)
 		return 0;
 	if (fread(c->vf, hd, sizeof *hd) != sizeof *hd || hd->magic != MAGIC ||
@@ -1123,7 +1207,12 @@ static void play_from(struct ctx *c, s32 k)
 		c->sel = k;
 		r = play(c, ep_video(c, k));
 		if (r == P_ERROR) {
-			message(c, "CAN'T PLAY", c->v[ep_video(c, k)].title, "IS IT ON THE CARD?");
+			u8 *fb = backbuf(c);
+			fill(fb, 0, 0, W, H, C_BLACK);
+			center(fb, 16, "CAN'T PLAY", C_WHITE, 2);
+			wrap(fb, 5, 44, STR(c, EP(c, ep_video(c, k)).name), C_GREY, 25, 6);
+			center(fb, 112, "IS IT ON THE CARD?", C_GREY, 1);
+			show(c);
 			wait_ms(c, 2500);
 			lib_load(c);
 			return;
@@ -1163,9 +1252,9 @@ static void library(struct ctx *c)
 		if (c->lastk != before)
 			redraw = 1;
 		if (a == A_NONE) {
-			/* notice a card being taken out */
-			if (now() - poll > 2000) {
-				void *f = fopen(DIR "LIBRARY.TXT", "r");
+			/* notice a card being taken out: nothing on it opens */
+			if (now() - poll > 1000) {
+				void *f = fselect(c->fs, FSEL_BY_NUMBER, 1);
 				poll = now();
 				if (!f)
 					return;
@@ -1221,65 +1310,51 @@ static void library(struct ctx *c)
 	}
 }
 
-/* Sends one frame without the player's state: used before it exists. */
-static void raw_push(u8 *buf)
-{
-	lcd_send(buf);
-}
-
-/* The system heap (zalloc/malloc) is small once Divoom has booted; Divoom's
- * own allocator takes big blocks from its second heap. Try both. */
+/* The big block is not from the system heap, which the MP3 decoder needs:
+ * Divoom's own allocator has 2 MB of its own (0x6152e00). */
 static void *alloc(u32 n)
 {
-	void *p = divoom_malloc(n, 0, 0);
-	if (!p)
-		p = malloc(n);
-	return p;
+	return divoom_malloc(n, "toovii", 0);
 }
 
 /*
- * Start-up marks: a small coloured square per step along the top edge,
- * sent straight to the panel from the stack, so they show even when no
- * frame buffer exists. A run on the speaker then shows how far start-up got.
+ * The loader calls this once TOOVII.BIN is in RAM. It has set the backlight
+ * and let Divoom's main task finish booting (power_on_pic_over); keys go
+ * nowhere until CTX_SLOT is set here.
  */
 void player_main(void *arg)
 {
 	u8 *sb = SCREEN_BUF;
 	struct ctx *c;
-	s32 n;
+	s32 n, shown;
 	u32 since, bl;
 	(void)arg;
 	/* First thing on screen, before any allocation can fail. */
-	if (sb) {
-		fill(sb, 0, 0, W, H, C_BLACK);
-		center(sb, 40, "TOOVII", C_WHITE, 2);
-		raw_push(sb);
-	}
-	/* Divoom's display code, now switched off, used to set the backlight
-	 * level; backlight_on alone re-applies a level that was never set. */
-	backlight_on();
+	fill(sb, 0, 0, W, H, C_BLACK);
+	center(sb, 40, "TOOVII", C_WHITE, 2);
+	lcd_send(sb);
 	bl = saved_brightness();
 	if (bl < 10 || bl > 100)
 		bl = 60;
-	set_brightness(bl);
 	c = zalloc(sizeof(struct ctx));
-	if (!c) {
-		c = alloc(sizeof(struct ctx));
-		for (n = 0; c && n < (s32)sizeof(struct ctx); n++)
-			((u8 *)c)[n] = 0;
-	}
-	if (!c) {
-		if (sb) {
-			center(sb, 72, "OUT OF MEMORY", C_GREY, 1);
-			raw_push(sb);
+	if (c) {
+		c->lib_size = LIB_BYTES;
+		c->lib = alloc(LIB_BYTES);
+		if (!c->lib) {
+			c->lib_size = LIB_SMALL;
+			c->lib = malloc(LIB_SMALL);
 		}
+	}
+	if (!c || !c->lib) {
+		imd_wait();
+		center(sb, 72, "OUT OF MEMORY", C_GREY, 1);
+		lcd_send(sb);
 		for (;;)
 			nap();
 	}
-	c->magic = MAGIC;
+	c->k.magic = MAGIC;
 	c->bright = bl;
-	c->fb[0] = sb;
-	c->fb[1] = SCREEN_BUF2;
+	c->fb = sb;
 	c->dma = 1;             /* the splash above may still be sending */
 	c->start_ms = now();
 	c->house_ms = c->start_ms;
@@ -1290,26 +1365,30 @@ void player_main(void *arg)
 	if (n < 0 || n > VOL_START)
 		n = VOL_START;
 	set_volume(c, n);
-	CTX_SLOT = c;
-	if (!c->fb[0])
-		for (;;)
-			nap();
-	power_on_pic_over();    /* let Divoom's main task finish booting */
+	CTX_SLOT = &c->k;
 	since = now();
+	shown = 2;
 	for (;;) {
+		u32 t;
 		n = lib_load(c);
 		if (n > 0) {
 			library(c);
-			since = now();
+			since = now() - 2500;   /* the card went: say so at once */
+			shown = 2;
 			continue;
 		}
 		/* the card can take a moment to mount after power-on */
-		if (now() - since > 2500 || n == 0) {
+		if (n != shown && (n == 0 || now() - since >= 2500)) {
 			if (n == 0)
-				message(c, "NO VIDEOS", "ADD VIDEOS ON A MAC", "WITH TOOVII-ADD");
+				message(c, "NO VIDEOS", "PUT A FOLDER PER SHOW", "IN VIDEOS ON THE CARD");
 			else
-				message(c, "INSERT CARD", "MICROSD CARD WITH", "VIDEOS FROM TOOVII-ADD");
+				message(c, "INSERT CARD", "MICROSD CARD WITH", "A VIDEOS FOLDER");
+			shown = n;
 		}
-		wait_ms(c, 1000);
+		/* look again in a second; holding the button still switches off */
+		for (t = now(); now() - t < 1000; nap()) {
+			housekeeping(c);
+			next_action(c);
+		}
 	}
 }

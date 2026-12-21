@@ -1,12 +1,18 @@
 /*
- * Offline test for player.c: runs the player on a Mac against a folder that
- * stands in for the microSD card, with simulated time, keys, screen and MP3
- * decoder. Usage: host <card-dir> <script>
+ * Offline test for loader.c and player.c: runs them on a Mac against a
+ * folder that stands in for the microSD card, with simulated time, keys,
+ * screen, folder scan and MP3 decoder. Usage: host <card-dir> <script>
+ *
+ * The loader runs first, as on the speaker: it reads TOOVII.BIN from the
+ * card folder (the real file, as build.sh makes it), checks its header,
+ * length and sum, and only then starts the player. The player it starts is
+ * the one compiled into this program, since a Mac cannot run pi32v2 code.
  *
  * Script lines (times in ms of simulated time):
  *   key  <t> <type> <event> <value>   type 0 io, 1 ad, 6 knob; event 0 click, 1 long, 4 double
  *   shot <t> <file.ppm>               save the screen
  *   eject <t>                         take the card out
+ *   insert <t> [card-dir]             put it, or another card, in
  *   end  <t>
  * Every screen push is logged as "push t=.. tag=.." where tag is the first
  * pixel (the test video writes the frame number there), "audio" is the
@@ -22,14 +28,17 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <ctype.h>
+#include <dirent.h>
+#include <sys/stat.h>
 
 typedef unsigned char u8;
 typedef unsigned short u16;
 typedef unsigned int u32;
 typedef int s32;
 
-struct ctx *host_ctx;
-u8 *host_sbuf, *host_sbuf2;
+struct keyq *host_ctx;
+u8 *host_sbuf, *host_code, *host_scratch;
 u32 host_bl;
 void set_brightness(u32 p) { host_bl = p; printf("brightness %u\n", p); }
 u8 saved_brightness(void) { return 0; }
@@ -47,6 +56,7 @@ struct fdec { struct hdec *dec; u32 flag; FILE *file; struct dvol *stage; int op
 static struct fdec *active;
 static u32 heard(void);
 int player_key(void *e);
+void loader_main(void *arg);
 void player_main(void *arg);
 
 /* ---- time ---- */
@@ -82,9 +92,332 @@ void *h_fopen(const char *path, const char *mode)
 	return m ? fopen(m, "rb") : 0;
 }
 
+/*
+ * ---- the stock folder scan ----
+ * As the stock FAT code does it (findings/06, "Folder scan"):
+ *  - fscan lists the files of the wanted type under a folder, each folder's
+ *    files before its sub-folders, in the order the entries are on the card
+ *    (here: by a hash of the name, so nothing can lean on alphabetical
+ *    order). The count is the u16 at +68.
+ *  - a name has a long entry unless it is a capital 8.3 name (as macOS
+ *    writes cards).
+ *  - fget_name (0x615a258) gives "\\U" and UTF-16 for a long name and
+ *    NAME.EXT for a short one, and treats a long name of under 7 characters
+ *    as a short one, which ruins it; asked for 15 bytes or fewer it gives
+ *    the short name.
+ *  - fget_path (0x615a352) gives the folders from the scan's folder down to
+ *    the file the scan is at: "/", then each folder and a "/"; a long name
+ *    as "\\U", UTF-16 and a 16-bit "/". The buffer is 2048 bytes, all
+ *    of which it clears.
+ * A file selected from a scan is an ordinary open file.
+ */
+struct hent { char dir[512]; char name[256]; };
+struct hscan {
+	u8 pad[68];
+	u16 count;              /* +68, as the stock struct vfscan */
+	u8 pad2[34];
+	u32 magic;
+	struct hent *e;
+	int cur, cap;
+	char root[512];
+};
+#define HSCAN_MAGIC 0x6673636e
+static struct { FILE *f; struct hscan *fs; int n; } hopen[16];
+static int scans;
+
+static unsigned hash(const char *s)
+{
+	unsigned h = 2166136261u;
+	while (*s)
+		h = (h ^ (u8)*s++) * 16777619u;
+	return h;
+}
+
+static int by_hash(const void *a, const void *b)
+{
+	unsigned x = hash(*(char *const *)a), y = hash(*(char *const *)b);
+	return x < y ? -1 : x > y;
+}
+
+static void scan_dir(struct hscan *fs, const char *rel, u32 depth)
+{
+	char path[1024], *names[2048];
+	struct dirent *de;
+	struct stat st;
+	int n = 0, i, pass;
+	DIR *d;
+	snprintf(path, sizeof path, "%s/%s", fs->root, rel);
+	d = opendir(path);
+	if (!d)
+		return;
+	while ((de = readdir(d)) && n < 2048)
+		if (strcmp(de->d_name, ".") && strcmp(de->d_name, ".."))
+			names[n++] = strdup(de->d_name);
+	closedir(d);
+	qsort(names, n, sizeof *names, by_hash);
+	for (pass = 0; pass < 2; pass++)
+		for (i = 0; i < n; i++) {
+			size_t len = strlen(names[i]);
+			snprintf(path, sizeof path, "%s/%s/%s", fs->root, rel, names[i]);
+			if (stat(path, &st))
+				continue;
+			if (!pass && S_ISREG(st.st_mode) && len > 4 && !strcasecmp(names[i] + len - 4, ".tvv")) {
+				if (fs->count == fs->cap)
+					fs->e = realloc(fs->e, (fs->cap += 64) * sizeof *fs->e);
+				snprintf(fs->e[fs->count].dir, 512, "%s", rel);
+				snprintf(fs->e[fs->count].name, 256, "%s", names[i]);
+				fs->count++;
+			}
+			if (pass && S_ISDIR(st.st_mode) && depth > 1) {
+				char sub[1024];
+				snprintf(sub, sizeof sub, "%s%s%s", rel, *rel ? "/" : "", names[i]);
+				scan_dir(fs, sub, depth - 1);
+			}
+		}
+	for (i = 0; i < n; i++)
+		free(names[i]);
+}
+
+void *fscan(const char *path, const char *args, u32 depth)
+{
+	const char *m = map(path);
+	struct hscan *fs;
+	struct stat st;
+	now_us += 5000;
+	if (strcmp(args, "-tTVV -sn -r") || depth != 9) {
+		printf("BAD SCAN ARGUMENTS\n");
+		exit(1);
+	}
+	if (!m || stat(m, &st) || !S_ISDIR(st.st_mode))
+		return 0;
+	fs = calloc(1, sizeof *fs);
+	fs->magic = HSCAN_MAGIC;
+	snprintf(fs->root, sizeof fs->root, "%s", m);
+	scan_dir(fs, "", depth);
+	now_us += fs->count * 1000ull;
+	scans++;
+	printf("scan t=%llu files=%u\n", now_us / 1000, fs->count);
+	return fs;
+}
+
+static struct hscan *scan_check(void *p, const char *what)
+{
+	struct hscan *fs = p;
+	if (!fs || fs->magic != HSCAN_MAGIC) {
+		printf("BAD SCAN in %s\n", what);
+		exit(1);
+	}
+	return fs;
+}
+
+void fscan_release(void *p)
+{
+	struct hscan *fs = scan_check(p, "fscan_release");
+	int i;
+	for (i = 0; i < 16; i++)
+		if (hopen[i].f && hopen[i].fs == fs) {
+			printf("SCAN RELEASED WITH A FILE OPEN\n");
+			exit(1);
+		}
+	fs->magic = 0;
+	free(fs->e);
+	free(fs);
+	scans--;
+}
+
+void *fselect(void *p, int mode, int arg)
+{
+	struct hscan *fs = scan_check(p, "fselect");
+	char path[1100];
+	FILE *f;
+	int i;
+	if (mode != 5) {
+		printf("BAD SELECT MODE\n");
+		exit(1);
+	}
+	now_us += 2000;
+	if (ejected || arg < 1 || arg > fs->count)
+		return 0;
+	snprintf(path, sizeof path, "%s/%s/%s", fs->root, fs->e[arg - 1].dir, fs->e[arg - 1].name);
+	f = fopen(path, "rb");
+	if (!f)
+		return 0;
+	for (i = 0; i < 16 && hopen[i].f; i++)
+		;
+	if (i == 16) {
+		printf("TOO MANY FILES OPEN\n");
+		exit(1);
+	}
+	hopen[i].f = f;
+	hopen[i].fs = fs;
+	hopen[i].n = arg;
+	fs->cur = arg;
+	return f;
+}
+
+/* UTF-8 to UTF-16LE; returns bytes */
+static int utf16(const char *s, u8 *out)
+{
+	int n = 0;
+	while (*s) {
+		u32 c = (u8)*s++;
+		if (c >= 0xF0) {
+			c = (c & 7) << 18 | (s[0] & 63) << 12 | (s[1] & 63) << 6 | (s[2] & 63);
+			s += 3;
+		} else if (c >= 0xE0) {
+			c = (c & 15) << 12 | (s[0] & 63) << 6 | (s[1] & 63);
+			s += 2;
+		} else if (c >= 0xC0) {
+			c = (c & 31) << 6 | (s[0] & 63);
+			s += 1;
+		}
+		if (c >= 0x10000) {
+			c -= 0x10000;
+			out[n++] = (u8)(c >> 10);
+			out[n++] = 0xD8 | (u8)(c >> 18);
+			c = 0xDC00 | (c & 0x3FF);
+		}
+		out[n++] = (u8)c;
+		out[n++] = (u8)(c >> 8);
+	}
+	return n;
+}
+
+/* The 11-byte short name a Mac gives; returns 1 when there is no long name. */
+static int short_name(const char *name, char *raw)
+{
+	const char *dot = strrchr(name, '.'), *p;
+	int nb = 0, ne = 0, lossy = 0, exact = 1;
+	char base[16], ext[8];
+	if (dot == name)
+		dot = 0;
+	for (p = name; *p && p != dot; p++) {
+		u8 ch = (u8)*p;
+		if (ch == ' ' || ch == '.') { lossy = 1; continue; }
+		if (ch >= 128 || strchr("+,;=[]", ch)) { ch = '_'; lossy = 1; }
+		if (islower(ch)) exact = 0;
+		if (nb < 8) base[nb++] = (char)toupper(ch); else lossy = 1;
+	}
+	for (p = dot ? dot + 1 : ""; *p; p++) {
+		u8 ch = (u8)*p;
+		if (ch >= 128 || ch == ' ') { ch = '_'; lossy = 1; }
+		if (islower(ch)) exact = 0;
+		if (ne < 3) ext[ne++] = (char)toupper(ch); else lossy = 1;
+	}
+	if (lossy) {
+		if (nb > 6) nb = 6;
+		base[nb++] = '~';
+		base[nb++] = '1';
+	}
+	memset(raw, ' ', 11);
+	memcpy(raw, base, nb);
+	memcpy(raw + 8, ext, ne);
+	raw[11] = 0;
+	return exact && !lossy;
+}
+
+/* 0x615a2c4: an 11-byte short name in buf becomes NAME.EXT */
+static int short_format(u8 *b)
+{
+	int i, r0, r1;
+	for (i = 0; i <= 7 && b[i] != ' '; i++)
+		;
+	if (i == 8) {
+		b[11] = b[10]; b[10] = b[9]; b[9] = b[8]; b[8] = '.';
+		r1 = 12;
+	} else {
+		b[i] = '.';
+		b[i + 1] = b[8]; b[i + 2] = b[9]; b[i + 3] = b[10];
+		r1 = i + 4;
+	}
+	for (r0 = r1 - 3; r0 < r1; r0++)
+		if (b[r0] == ' ') {
+			r1 = r0;
+			break;
+		}
+	r0 = r1 - 1;
+	if (b[r0] != '.')
+		r0 = r1;
+	b[r0] = 0;
+	return r0;
+}
+
+int fget_name(void *f, u8 *buf, int len)
+{
+	char raw[12];
+	u8 w[1024];
+	int i, n, ret, nolfn;
+	for (i = 0; i < 16 && hopen[i].f != f; i++)
+		;
+	if (i == 16) {
+		printf("NAME OF A FILE THAT IS NOT FROM A SCAN\n");
+		exit(1);
+	}
+	now_us += 1500;
+	nolfn = short_name(hopen[i].fs->e[hopen[i].n - 1].name, raw);
+	if (len <= 15) {
+		memcpy(buf, raw, len < 12 ? len : 12);
+		ret = short_format(buf);
+	} else if (nolfn) {
+		memcpy(buf, raw, 11);
+		ret = short_format(buf);
+	} else {
+		n = utf16(hopen[i].fs->e[hopen[i].n - 1].name, w);
+		if (n + 2 >= len) {
+			printf("fget_name: buf is not enough\n");
+			ret = short_format(buf);
+		} else {
+			buf[0] = '\\';
+			buf[1] = 'U';
+			memcpy(buf + 2, w, n);
+			ret = n + 2;
+			if (ret < 16)
+				ret = short_format(buf);    /* the stock code's mistake */
+			else
+				buf[ret] = buf[ret + 1] = 0;
+		}
+	}
+	if (ret)
+		buf[ret < len - 1 ? ret : len - 1] = 0;
+	return ret;
+}
+
+int fget_path(void *f, void *p, u8 *buf)
+{
+	struct hscan *fs = scan_check(p, "fget_path");
+	char dir[512], *part, *save, raw[12];
+	int i, n = 0;
+	for (i = 0; i < 16 && hopen[i].f != f; i++)
+		;
+	if (i == 16 || hopen[i].fs != fs || hopen[i].n != fs->cur) {
+		/* the stock code answers for the file the scan is at, whatever f is */
+		printf("PATH OF A FILE THE SCAN IS NOT AT\n");
+		exit(1);
+	}
+	now_us += 3000;
+	memset(buf, 0, 2048);
+	buf[n++] = '/';
+	snprintf(dir, sizeof dir, "%s", fs->e[fs->cur - 1].dir);
+	for (part = strtok_r(dir, "/", &save); part; part = strtok_r(0, "/", &save)) {
+		if (short_name(part, raw)) {
+			for (i = 0; i < 11 && raw[i] != ' '; i++)
+				buf[n++] = (u8)raw[i];
+			buf[n++] = '/';
+		} else {
+			buf[n++] = '\\';
+			buf[n++] = 'U';
+			n += utf16(part, buf + n);
+			buf[n++] = '/';
+			buf[n++] = 0;
+		}
+	}
+	buf[n < 2047 ? n : 2047] = 0;
+	return n;
+}
+
 int h_fread(void *f, void *buf, u32 len)
 {
-	size_t n = fread(buf, 1, len, f);
+	size_t n = ejected ? 0 : fread(buf, 1, len, f);     /* a card that is out reads nothing */
 	now_us += n + 300;
 	return (int)n;
 }
@@ -124,7 +457,14 @@ int h_fseek(void *f, int off, int orig)
 	fseek(f, to, SEEK_SET);
 	return 0;
 }
-int h_fclose(void *f) { return fclose(f); }
+int h_fclose(void *f)
+{
+	int i;
+	for (i = 0; i < 16; i++)
+		if (hopen[i].f == f)
+			hopen[i].f = 0;
+	return fclose(f);
+}
 void *zalloc(u32 n) { return calloc(1, n); }
 void *h_malloc(u32 n) { return malloc(n); }
 void h_free(void *p) { free(p); }
@@ -132,37 +472,17 @@ void h_free(void *p) { free(p); }
 static u32 a_heard;      /* bytes into the sound of the block the decoder read last */
 
 /* ---- screen ---- */
-static int win_ok;
-static u32 gpio;
-void lcd_cmd(u8 c) { if (c == 0x2C) win_ok = 1; }
-void lcd_data(u8 d) { (void)d; }
-volatile u32 *gpio_out_reg(u32 g) { (void)g; return &gpio; }
-void lcd_cs(u32 high) { (void)high; }
-void lcd_dma_clear(void) {}
-int lcd_dma_done(void) { now_us += 100; return now_us >= dma_end; }
-
-void lcd_dma_send(void *buf, u32 len)
+static void pushed(void *buf)
 {
-	if (len == 128) {           /* start-up mark: an 8x8 square */
-		win_ok = 0;
-		dma_end = now_us + 200;
-		return;
-	}
-	if (!win_ok || len != sizeof screen || !(gpio & 0x40)) {
-		printf("BAD PUSH\n");
-		exit(1);
-	}
 	if (now_us < dma_end) {
 		printf("PUSH WHILE BUSY\n");
 		exit(1);
 	}
-	memcpy(screen, buf, len);
-	dma_end = now_us + 14000;
+	memcpy(screen, buf, sizeof screen);
+	dma_end = now_us + 14000;       /* 40960 bytes at 24 MHz */
 	printf("push t=%llu tag=%u", now_us / 1000, (screen[0] << 8) | screen[1]);
 	if (active) {
-		u32 *h = active->dec->hdl;
 		/* sound heard now = bytes read, less ~60 ms the decoder holds */
-		(void)h;
 		printf(" audio=%u", a_heard / 384 * 24 - 60);
 		printf(" gain=%u", heard());
 	}
@@ -176,22 +496,11 @@ void imd_wait(void) { if (now_us < dma_end) now_us = dma_end; }
 void imd_area(u32 x0, u32 x1, u32 y0, u32 y1) { area_px = (x1 - x0 + 1) * (y1 - y0 + 1); }
 void imd_draw(void *buf)
 {
-	if (now_us < dma_end) {
-		printf("PUSH WHILE BUSY\n");
+	if (area_px != sizeof screen / 2 || buf != host_sbuf) {
+		printf("BAD PUSH\n");     /* the screen buffer is the only one the panel is sent */
 		exit(1);
 	}
-	if (area_px == 64) {        /* start-up mark */
-		dma_end = now_us + 200;
-		return;
-	}
-	if (area_px != sizeof screen / 2) {
-		printf("BAD PUSH\n");
-		exit(1);
-	}
-	win_ok = 1;
-	gpio = 0x40;
-	dma_end = 0;
-	lcd_dma_send(buf, sizeof screen);
+	pushed(buf);
 }
 
 static void save(const char *name)
@@ -445,9 +754,14 @@ static void script_tick(void)
 			printf("shot %s\n", s->file);
 		} else if (!strcmp(s->kind, "eject")) {
 			ejected = 1;
-			printf("eject\n");
+			printf("eject t=%u\n", t);
+		} else if (!strcmp(s->kind, "insert")) {
+			if (s->file[0])
+				card = s->file;
+			ejected = 0;
+			printf("insert t=%u %s\n", t, card);
 		} else if (!strcmp(s->kind, "end")) {
-			printf("end t=%u idle=%u stages=%d\n", t, idle_state[3], dvols);
+			printf("end t=%u idle=%u stages=%d scans=%d\n", t, idle_state[3], dvols, scans);
 			exit(0);
 		}
 	}
@@ -470,13 +784,14 @@ int main(int argc, char **argv)
 			continue;
 		if (!strcmp(s->kind, "key"))
 			sscanf(line, "%*s %*u %d %d %d", &s->a, &s->b, &s->c);
-		else if (!strcmp(s->kind, "shot"))
+		else if (!strcmp(s->kind, "shot") || !strcmp(s->kind, "insert"))
 			sscanf(line, "%*s %*u %255s", s->file);
 		nsteps++;
 	}
 	host_idle = idle_state;
-	host_sbuf = calloc(1, 41088);
-	host_sbuf2 = calloc(1, 41088);
-	player_main(0);
+	host_sbuf = calloc(1, 40960);
+	host_code = calloc(1, 0x8FF0);          /* CODE_MAX */
+	host_scratch = calloc(1, 4096);
+	loader_main(0);
 	return 0;
 }
