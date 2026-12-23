@@ -253,10 +253,11 @@ the player. The MPU region debug_init sets on the RAM code range
 (0x6020d42, "Cxrw0rw1rw") is left as it is. No cache step is needed: boot
 copies the RAM code with a plain word loop (0x6000152) and jumps into it,
 and nothing has ever executed from buffer 2 before the loader fills it.
-**Not proven offline:** that the chip accepts a limit that reaches below
-its RAM code and that nothing else forbids executing there. If it does
-not, the speaker resets when the loader jumps to the player (the loader's
-own screens, "INSERT CARD" without a card, would still appear).
+**Not proven offline:** that nothing else forbids executing there (the
+limit registers themselves take any bounds: findings/07, "The loader and the
+PC limit"). If something does, the speaker resets when the loader jumps to
+the player; since v23 the loader then shows "STOPPED" instead of trying
+again, and a key press runs the player once with the limit fully open.
 
 ### TOOVII.BIN and the loader
 

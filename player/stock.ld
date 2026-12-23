@@ -64,3 +64,10 @@ clock_add = 0x6027f94;
 dec_add_wait = 0x6191f62;      /* audio_decoder_task_add_wait(task, wait) */
 out_channels = 0x6022094;
 linein_wait = 0x60588d8;
+/* review round 1 (findings/07) */
+is_reset_source = 0x6189614;   /* (index): bit of the reset reasons read at start-up (0x6189316) */
+app_clock_192 = 0x602586e;     /* clk_set("sys", 192000000), as each Divoom app's entry calls it */
+dec_forward = 0x61923b8;       /* audio_decoder_forward(decoder): the codec's own, 3 s */
+dec_rewind = 0x61923ce;
+dvol_set_named = 0x13f7ac;     /* (list, name, level, fade): every stage whose name starts so, RAM code */
+dvol_find = 0x13f808;          /* (list, name): the stage of that name, RAM code */

@@ -40,7 +40,9 @@
 #define FM_HIGH 10800
 #define SAVER_MS 120000             /* no key for this long: dim, and show the clock */
 #define SAVER_DIM 10                /* percent; the lowest step of Divoom's own brightness menu */
-#define FADE_MS 16000               /* the sleep timer's fade: a level a second */
+#define FADE_MS 60000               /* the sleep timer's last minute: the level goes down to 0, and a key stops it */
+#define RAMP_MS 40                  /* a sound comes up a level at a time, this far apart */
+#define LOOP_BYTES 0x40000000u      /* a sleep sound is one stream this long: hours without a gap */
 #define LIB_BYTES 32768             /* names and the list of videos: about 600 */
 #define LIB_SMALL 12288
 #define MAX_SHOWS 200
@@ -52,11 +54,12 @@
 
 enum { L_NONE, L_VIDEO, L_MUSIC };          /* what the library holds */
 enum { S_OFF, S_MUSIC, S_RADIO, S_NOISE };  /* the sound that is on, whatever the screen shows; as the home menu's rows */
-enum { SRC_FILE, SRC_PCM, SRC_GEN };        /* what the decoder is fed */
+enum { SRC_FILE, SRC_PCM, SRC_GEN, SRC_LOOP };  /* what the decoder is fed */
 
 enum {
 	A_NONE, A_UP, A_DOWN, A_LEFT, A_RIGHT, A_OK, A_BACK,
-	A_NEXT, A_PREV, A_VOLDN, A_MUTE, A_VOLUP, A_POWER   /* knob(): down, mute, up in a row */
+	A_NEXT, A_PREV, A_VOLDN, A_MUTE, A_VOLUP, A_POWER,  /* knob(): down, mute, up in a row */
+	A_HOLD                                              /* the joystick's press, held */
 };
 
 /* Video file header, little-endian, 512 bytes on disk (first 128 used). */
@@ -85,6 +88,7 @@ struct ahdl {
 	u32 rate, fsize;        /* samples a second; bytes in the PCM file */
 	u32 coff, clen;         /* the piece of the PCM file in cache */
 	u32 seed, cnt;
+	u32 lstart, lspan;      /* SRC_LOOP: the part of the MP3 file that is played round and round */
 	s32 row[8], sum, brown;
 	u8 cache[256];
 };
@@ -112,11 +116,31 @@ struct menu {
 	s32 (*mark)(struct ctx *c, s32 i);          /* 1 for the row that is playing */
 	s32 (*head)(struct ctx *c, u8 *fb, s32 y);  /* draws above the rows; returns where they start */
 	const char *corner;                         /* in place of "3/12" */
-	const char *foot;                           /* a line at the bottom */
+	const char *foot;                           /* a line at the bottom: what plays */
+	const char *hint;                           /* a line at the bottom: what the keys do */
 	u8 big;                                     /* four large rows */
 };
 
 struct sys_time { u16 year; u8 month, day, hour, min, sec, pad; };
+
+/*
+ * What is known of the card's videos, or of its music: names grow up from the
+ * start of blk, files down from its end. Both can be held at once, so the
+ * music plays on while the videos are looked through.
+ */
+struct lib {
+	void *fs;               /* the open scan of VIDEOS or MUSIC; files are opened through it */
+	u8 kind;                /* L_VIDEO or L_MUSIC while fs is open */
+	u8 over;                /* 1: more on the card than fits, not yet said; 2: said */
+	u8 *blk;
+	u32 size, used;
+	s32 nv;
+	u16 sfirst[MAX_SHOWS + 1];  /* each show's first video; they are sorted */
+	s32 ns;
+	s32 shw;                  /* the show on the shelf */
+	s32 sel;                  /* the episode within it */
+	s32 top;
+};
 
 struct ctx {
 	struct keyq k;          /* first: the loader's player_key fills it */
@@ -129,17 +153,10 @@ struct ctx {
 	u8 bt_n;
 	s32 vol;
 	u8 mute;                /* the knob's press: level 0 until it is pressed or turned */
-	/* library: names grow up from the start of lib, videos down from its end */
-	void *fs;               /* the open scan of VIDEOS or MUSIC; files are opened through it */
-	u8 lib_kind;            /* L_VIDEO or L_MUSIC while fs is open */
-	u8 *lib;
-	u32 lib_size, lib_used;
-	s32 nv;
-	u16 sfirst[MAX_SHOWS + 1];  /* each show's first video; they are sorted */
-	s32 ns;
-	s32 shw;                  /* the show on the shelf */
-	s32 sel;                  /* the episode within it */
-	s32 top;
+	struct lib libs[2];     /* the videos, the music */
+	struct lib *lb;         /* the one the screen is about: EP, STR and the rest go through it */
+	u8 one_lib;
+	u16 m_keep;             /* the track (+1) that played when the music library had to go */             /* no memory for two: reading one lets go of the other */
 	u32 vol_until;            /* the menu shows the volume until then */
 	/* playback */
 	void *vf;
@@ -168,6 +185,14 @@ struct ctx {
 	s32 s_item;             /* the track (a video number in the library) or the sound */
 	s32 s_sec;              /* the last position the decoder gave, seconds */
 	u8 fade;                /* levels the sleep timer has taken off */
+	u8 ramp;                /* the highest level a sound that has just started may be at yet */
+	u32 ramp_ms;
+	s8 lvl;                 /* the level last given to the stage that is open; -1: none yet */
+	s8 saved;               /* the level Divoom last kept for the next power-on; -1: not known */
+	u8 fm_muted;            /* what the chip was last told */
+	s16 warn;               /* seconds to the sleep timer's power-off as last drawn; -1: no warning shown */
+	u8 open;                /* started after a crash, with the code limit off (ARG_OPEN) */
+	u32 alive_ms;
 	u8 sleep_sel;           /* which of sleep_min[] */
 	u32 sleep_end;          /* when the sleep timer switches off; 0: not set */
 	u8 home_sel;
@@ -180,8 +205,8 @@ struct ctx {
 	u16 fm_pre[FM_MAX];
 	char tmp[48];
 };
-#define EP(c, i) (((struct ep *)((c)->lib + (c)->lib_size))[-1 - (i)])
-#define STR(c, off) ((char *)(c)->lib + (off))
+#define EP(c, i) (((struct ep *)((c)->lb->blk + (c)->lb->size))[-1 - (i)])
+#define STR(c, off) ((char *)(c)->lb->blk + (off))
 
 static u32 now(void) { return timer_get_ms(); }
 /* The ui task fed the watchdog on every pass of its loop; nothing else feeds
@@ -249,9 +274,41 @@ static u8 *backbuf(struct ctx *c)
 	return c->fb;
 }
 
+static char *num(char *d, u32 v, u32 digits);
+
+/* Seconds until the sleep timer switches the speaker off, in its last
+ * minute; -1 at any other time. */
+static s32 warn_left(struct ctx *c)
+{
+	s32 left;
+	if (!c->sleep_end)
+		return -1;
+	left = (s32)(c->sleep_end - now());
+	if (left >= FADE_MS)
+		return -1;
+	return left > 0 ? (left + 999) / 1000 : 0;
+}
+
+/* 1 when the warning on the screen is not the one that is due. */
+static s32 warn_due(struct ctx *c) { return warn_left(c) != c->warn; }
+
+/* Every screen goes out through here, so the sleep timer's last minute is
+ * said on all of them, videos too. */
 static void show(struct ctx *c)
 {
+	s32 w = warn_left(c);
 	lcd_wait(c);
+	if (w >= 0) {
+		char t[28], *e;
+		fill(c->fb, 0, 0, W, 24, C_BLACK);
+		fill(c->fb, 0, 23, W, 1, C_MARK);
+		e = scat(t, "SLEEP: OFF IN ");
+		e = num(e, (u32)w, 1);
+		scat(e, " S");
+		center(c->fb, 3, t, C_WHITE, 1);
+		center(c->fb, 13, "ANY KEY: STAY ON", C_MARK, 1);
+	}
+	c->warn = (s16)w;
 	lcd_send(c->fb);
 	c->dma = 1;
 }
@@ -273,8 +330,13 @@ static s32 wrap(u8 *fb, s32 x, s32 y, const char *s, u16 col, s32 n, s32 max)
 					break;
 				}
 		}
-		if (fb)
-			text(fb, x, y + lines * 10, s, col, 1, cut);
+		if (fb) {
+			/* the last line allowed, with more to come: it ends in "..." */
+			if (lines + 1 == max && s[cut])
+				text_cut(fb, x, y + lines * 10, s, col, 1, n);
+			else
+				text(fb, x, y + lines * 10, s, col, 1, cut);
+		}
 		lines++;
 		s += cut;
 		while (*s == ' ')
@@ -325,7 +387,7 @@ static s32 key_action(u32 k)
 		if (ev == E_LONG)
 			return A_POWER;
 		if (val == 0) {
-			if (ev == E_CLICK) return A_MUTE;   /* the knob's press; opens things in the menus */
+			if (ev == E_CLICK) return A_MUTE;   /* the knob's press: mute, on every screen */
 			if (ev == E_DOUBLE) return A_NEXT;
 			if (ev == E_TRIPLE) return A_PREV;
 		} else if (ev == E_CLICK) {
@@ -334,7 +396,9 @@ static s32 key_action(u32 k)
 		return A_NONE;
 	}
 	if (type == K_AD) {
-		if (ev == E_LONG || ev == E_UP)
+		if (ev == E_LONG)
+			return val == 4 ? A_HOLD : A_NONE;
+		if (ev == E_UP)
 			return A_NONE;
 		if (ev == E_HOLD && val > 3)
 			return A_NONE;
@@ -354,6 +418,7 @@ static s32 key_action(u32 k)
 }
 
 static void power_off(struct ctx *c);
+static void sleep_set(struct ctx *c, s32 sel);
 
 static s32 next_action(struct ctx *c)
 {
@@ -370,6 +435,12 @@ static s32 next_action(struct ctx *c)
 		}
 		if (a != A_NONE) {
 			c->key_ms = now();
+			if (warn_left(c) >= 0) {
+				/* the sleep timer's last minute: any key keeps the
+				 * speaker on, and does nothing else */
+				sleep_set(c, 0);
+				continue;
+			}
 			return a;
 		}
 	}
@@ -408,6 +479,11 @@ static void housekeeping(struct ctx *c)
 		c->house_ms = t;
 		if (idle)
 			idle[3] = 0;    /* Divoom's idle auto-off counter */
+		/* Divoom's own task still switches the speaker off when the
+		 * battery is flat, and says so with "poweroff.mp3" at its own
+		 * loudness (0x60672e8) unless this setting is 0 (0x60276b0). */
+		if (VOICE_CFG)
+			VOICE_CFG[VOICE_PCT] = 0;
 	}
 	/* Divoom turns Bluetooth on during boot; keep switching it off. */
 	if (up > 3000 && t - c->bt_ms >= (c->bt_n < 4 ? 2000 : 10000)) {
@@ -430,15 +506,14 @@ static void wait_ms(struct ctx *c, u32 ms)
 /* ---------- sound ---------- */
 
 /*
- * A WAV file that does not exist: 44 bytes of header, then an hour of 16-bit
- * stereo, made as the decoder reads it. SRC_PCM takes it from one of
- * Divoom's sleep sounds (16 kHz, one channel, raw: its own player gives them
- * to a 16000 Hz, 1-channel decoder, 0x6026048), over and over; SRC_GEN makes
- * white, pink or brown noise.
+ * A WAV file that does not exist: 44 bytes of header, then LOOP_BYTES of
+ * 16-bit stereo (over two hours at 32 kHz, over four at 16 kHz), made as the
+ * decoder reads it, so a sleep sound is one stream with no gap in it.
+ * SRC_PCM takes it from one of Divoom's sleep sounds (16 kHz, one channel,
+ * raw: its own player gives them to a 16000 Hz, 1-channel decoder,
+ * 0x6026048), over and over; SRC_GEN makes white, pink or brown noise.
  */
-#define WAV_SECONDS 3600
-
-static u32 wav_bytes(struct ahdl *h) { return h->rate * 4 * WAV_SECONDS; }
+static u32 wav_bytes(struct ahdl *h) { (void)h; return LOOP_BYTES; }
 
 static u8 wav_head(struct ahdl *h, u32 p)
 {
@@ -466,12 +541,14 @@ static u32 rnd(struct ahdl *h)
 	return h->seed >> 16;
 }
 
-/* The next sample of noise, well under full scale: a quarter for white. */
+/* The next sample of noise, far under full scale (white: a sixteenth, about
+ * 29 dB under a full-scale sine), since a decoded song is rarely that far
+ * down and the same level on the knob should not be louder for noise. */
 static s32 noise(struct ahdl *h)
 {
 	s32 w = (s32)rnd(h) - 32768, k;
 	if (h->gen == 0)
-		return w >> 2;
+		return w >> 4;
 	if (h->gen == 1) {
 		/* pink: eight white sources, each changed half as often as the last */
 		u32 n = ++h->cnt;
@@ -479,11 +556,16 @@ static s32 noise(struct ahdl *h)
 			n >>= 1;
 		h->sum += w - h->row[k];
 		h->row[k] = w;
-		return (h->sum * 3) >> 5;
+		return (h->sum * 3) >> 7;
 	}
-	/* brown: the sum of small white steps, pulled back to the middle */
+	/* brown: the sum of small white steps, pulled back to the middle, and
+	 * kept inside 16 bits whatever the steps add up to */
 	h->brown += (w >> 6) - (h->brown >> 9);
-	return h->brown;
+	if (h->brown > 32767)
+		h->brown = 32767;
+	if (h->brown < -32767)
+		h->brown = -32767;
+	return h->brown >> 2;
 }
 
 /* Fills fr with the stereo frame at byte p of the sound; 0 when there is none. */
@@ -520,6 +602,27 @@ static int a_read(struct ahdl *h, void *buf, u32 len)
 		return 0;
 	if (len > h->size - h->pos)
 		len = h->size - h->pos;
+	if (h->mode == SRC_LOOP) {
+		/* the MP3 frames of the file, round and round */
+		u8 *b = buf;
+		u32 got = 0;
+		while (got < len) {
+			u32 at = h->pos % h->lspan, want = len - got;
+			if (want > h->lspan - at)
+				want = h->lspan - at;
+			if (h->fpos != at && fseek(h->f, h->lstart + at, 0))
+				break;
+			n = fread(h->f, b + got, want);
+			if (n <= 0) {
+				h->fpos = 0xffffffff;
+				break;
+			}
+			got += n;
+			h->pos += n;
+			h->fpos = at + n;
+		}
+		return (int)got;
+	}
 	if (h->mode != SRC_FILE) {
 		u8 *b = buf;
 		u32 i;
@@ -638,16 +741,45 @@ static void audio_stop(struct ctx *c)
  * app_audio_set_volume is called only so that Divoom keeps the level for the
  * next power-on; it does not change what is heard.
  */
+/* Levels taken off each kind of sound so that they are about as loud as each
+ * other at one place on the knob. All 0 until they have been heard side by
+ * side on the speaker: the made-up noise is turned down in its samples
+ * instead (noise()). */
+static const u8 trim[] = { 0 /* videos */, 0 /* music */, 0 /* radio */, 0 /* sleep sounds */ };
+
+/*
+ * The level that should be heard now: the knob's, less what the sleep timer
+ * has faded and the sound's trim, no higher than a sound that has just
+ * started has come up to (ramp), and 0 when muted or paused. The level the
+ * knob is at is what Divoom keeps for the next power-on, never the faded one;
+ * while the radio is on nothing is kept (app_audio_set_volume would also set
+ * the radio's stage), and it is kept when the radio goes off.
+ */
 static void vol_apply(struct ctx *c)
 {
 	s32 v = c->vol - c->fade;
-	if (v < 0)
+	if (v > (s32)trim[c->s_kind] + 1)
+		v -= trim[c->s_kind];
+	if (v > c->ramp)
+		v = c->ramp;
+	if (v < 0 || c->mute || c->s_paused)
 		v = 0;
-	if (c->dvol)
-		dvol_set(c->dvol, 0xffff, c->mute || c->s_paused ? 0 : v);
-	app_audio_set_volume(1, c->s_kind == S_RADIO ? v : c->vol, 0);
-	if (c->s_kind == S_RADIO)
-		fm_mute(c->fm, c->mute);
+	if (v != c->lvl) {
+		c->lvl = (s8)v;
+		if (c->dvol)
+			dvol_set(c->dvol, 0xffff, (u32)v);
+		if (c->s_kind == S_RADIO && DVOL_LIST)
+			dvol_set_named(DVOL_LIST, MUSIC_NAME, (u32)v, 0);
+	}
+	if (c->s_kind == S_RADIO) {
+		if (c->fm_muted != c->mute) {
+			c->fm_muted = c->mute;
+			fm_mute(c->fm, c->mute);
+		}
+	} else if (c->saved != c->vol) {
+		c->saved = (s8)c->vol;
+		app_audio_set_volume(1, c->vol, 0);
+	}
 }
 
 static void set_volume(struct ctx *c, s32 v)
@@ -656,6 +788,22 @@ static void set_volume(struct ctx *c, s32 v)
 	if (v > VOL_MAX) v = VOL_MAX;
 	c->vol = v;
 	vol_apply(c);
+}
+
+/* A sound that starts, or comes back from mute or pause, comes up from 0 a
+ * level at a time (snd_service). */
+static void ramp_start(struct ctx *c)
+{
+	c->ramp = 0;
+	c->ramp_ms = now();
+}
+
+/* Something new to listen to never starts above the level the speaker
+ * powers on at, whatever the last thing was turned up to. */
+static void source_cap(struct ctx *c)
+{
+	if (c->vol > VOL_START)
+		c->vol = VOL_START;
 }
 
 /*
@@ -680,16 +828,17 @@ static void dec_open(struct ctx *c, const char *carrier, u32 type, s32 own)
 		return;
 	}
 	c->dvol = d;
+	c->lvl = -1;
 	vol_apply(c);
 	c->ah.pos = 0;
 	c->ah.first_ms = 0;
 	FD_FLAG(fd) = 1;                          /* Divoom's "music" audio state, not "tone" (0x60593e0) */
 	dec = FD_DEC(fd);
 	DEC_TYPE(dec) = type;
-	DEC_EVT(dec) = (void *)a_evt;
+	PSET(DEC_EVT(dec), a_evt);
 	if (own) {
-		DEC_HDL(dec) = &c->ah;
-		DEC_OPS(dec) = &audio_ops;
+		PSET(DEC_HDL(dec), &c->ah);
+		PSET(DEC_OPS(dec), &audio_ops);
 	}
 	c->a_end = 0;
 	c->afd = fd;
@@ -704,6 +853,7 @@ static u32 audio_start(struct ctx *c, u32 pos_ms)
 	audio_stop(c);
 	c->a_end = 1;
 	c->a_err = 0;
+	ramp_start(c);              /* up from 0 a level at a time, like every sound */
 	if (!hd->audio_size || !hd->afr_bytes || !fus8)
 		return pos_ms;
 	idx = pos_ms * 125 / fus8;
@@ -715,7 +865,7 @@ static u32 audio_start(struct ctx *c, u32 pos_ms)
 	 * anything, so the decoder is given the one file that is on the card
 	 * for certain, and reads the sound through a handle of ours.
 	 */
-	c->af = fselect(c->fs, FSEL_BY_NUMBER, c->cur);
+	c->af = fselect(c->lb->fs, FSEL_BY_NUMBER, c->cur);
 	if (!c->af) {
 		c->a_err = 1;
 		return pos_ms;
@@ -745,17 +895,29 @@ static void housekeeping(struct ctx *c);
 
 static void snd_stop(struct ctx *c);
 
+/* Makes the videos (L_VIDEO) or the music (L_MUSIC) the library the screen
+ * is about; returns the one it was, to go back to. */
+static struct lib *lib_use(struct ctx *c, s32 kind)
+{
+	struct lib *was = c->lb;
+	c->lb = &c->libs[kind == L_MUSIC];
+	return was;
+}
+
+/* Lets go of the library the screen is about, and of what plays from it. */
 static void lib_free(struct ctx *c)
 {
-	video_close(c);
-	if (c->s_kind == S_MUSIC)
+	if (c->lb == &c->libs[0])
+		video_close(c);
+	else if (c->s_kind == S_MUSIC)
 		snd_stop(c);                /* its file comes from the scan */
-	c->lib_kind = L_NONE;
-	if (c->fs)
-		fscan_release(c->fs);
-	c->fs = 0;
-	c->nv = 0;
-	c->ns = 0;
+	c->lb->kind = L_NONE;
+	if (c->lb->fs)
+		fscan_release(c->lb->fs);
+	c->lb->fs = 0;
+	c->lb->nv = 0;
+	c->lb->ns = 0;
+	c->lb->over = 0;
 }
 
 /*
@@ -867,12 +1029,12 @@ static s32 natcmp(const char *a, const char *b)
 /* Puts a name in the library block; 0 when it is full. */
 static u32 lib_str(struct ctx *c, const char *s)
 {
-	u32 n = slen(s) + 1, at = c->lib_used, i;
-	if (at + n + ((u32)c->nv + 1) * sizeof(struct ep) > c->lib_size)
+	u32 n = slen(s) + 1, at = c->lb->used, i;
+	if (at + n + ((u32)c->lb->nv + 1) * sizeof(struct ep) > c->lb->size)
 		return 0;
 	for (i = 0; i < n; i++)
-		c->lib[at + i] = (u8)s[i];
-	c->lib_used = at + n;
+		c->lb->blk[at + i] = (u8)s[i];
+	c->lb->used = at + n;
 	return at;
 }
 
@@ -894,8 +1056,8 @@ static void lib_add(struct ctx *c, u32 num)
 	const u8 *p;
 	u32 i, so, no;
 	s32 n, type = 0;
-	const char *root = c->lib_kind == L_MUSIC ? "MUSIC" : "VIDEOS";
-	void *f = fselect(c->fs, FSEL_BY_NUMBER, (int)num);
+	const char *root = c->lb->kind == L_MUSIC ? "MUSIC" : "VIDEOS";
+	void *f = fselect(c->lb->fs, FSEL_BY_NUMBER, (int)num);
 	if (!f)
 		return;
 	for (i = 0; i < SCRATCH_SIZE; i++)
@@ -910,7 +1072,7 @@ static void lib_add(struct ctx *c, u32 num)
 		fget_name(f, raw, 13);
 	}
 	/* the folders from VIDEOS down to the file, for the file the scan is at */
-	fget_path(f, c->fs, path);
+	fget_path(f, c->lb->fs, path);
 	fclose(f);
 	name_in(raw, name);
 	if (!name[0] || name[0] == '.')
@@ -935,7 +1097,7 @@ static void lib_add(struct ctx *c, u32 num)
 	}
 	if (shw[0] == '.')
 		return;
-	if (!shw[0] && c->lib_kind == L_MUSIC)
+	if (!shw[0] && c->lb->kind == L_MUSIC)
 		scat(shw, "TRACKS");        /* music loose in MUSIC is one album */
 	if (!shw[0]) {
 		/* a video in VIDEOS itself is a show of one */
@@ -949,16 +1111,18 @@ static void lib_add(struct ctx *c, u32 num)
 			;
 		if (i == k && name[k] == ' ' && name[k + 1] == '-' && name[k + 2] == ' ' && name[k + 3])
 			e = name + k + 3;
-		so = c->nv && same(STR(c, EP(c, c->nv - 1).show), shw) ? EP(c, c->nv - 1).show : lib_str(c, shw);
+		so = c->lb->nv && same(STR(c, EP(c, c->lb->nv - 1).show), shw) ? EP(c, c->lb->nv - 1).show : lib_str(c, shw);
 		no = so ? lib_str(c, e) : 0;
 	}
-	if (!so || !no)
-		return;                     /* the block is full: the rest is left out */
-	EP(c, c->nv).num = (u16)num;
-	EP(c, c->nv).show = (u16)so;
-	EP(c, c->nv).name = (u16)no;
-	EP(c, c->nv).type = (u16)type;
-	c->nv++;
+	if (!so || !no) {
+		c->lb->over |= 1;           /* the block is full: the rest is left out, and that is said */
+		return;
+	}
+	EP(c, c->lb->nv).num = (u16)num;
+	EP(c, c->lb->nv).show = (u16)so;
+	EP(c, c->lb->nv).name = (u16)no;
+	EP(c, c->lb->nv).type = (u16)type;
+	c->lb->nv++;
 }
 
 static s32 ep_before(struct ctx *c, struct ep *a, struct ep *b)
@@ -984,22 +1148,54 @@ static s32 card_in(void)
  * by its number in that list, never by a path. The scan stays open until the
  * card goes or the other folder is read.
  */
+static void *lib_scan(s32 kind)
+{
+	return kind == L_MUSIC ? fscan(MDIR, M_ARGS, SCAN_DEPTH) : fscan(VDIR, V_ARGS, SCAN_DEPTH);
+}
+
+/* The music library is about to go to make room: which track was on. */
+static void lib_keep(struct ctx *c)
+{
+	if (c->lb == &c->libs[1] && c->s_kind == S_MUSIC)
+		c->m_keep = (u16)(c->s_item + 1);
+}
+
 static s32 lib_load(struct ctx *c, s32 kind)
 {
 	s32 i, j, total;
+	struct lib *other = &c->libs[kind != L_MUSIC];
+	lib_use(c, kind);
+	if (c->one_lib && other->kind) {
+		/* one block for both: the other goes, and its music with it; the
+		 * track is remembered, to go back to */
+		c->lb = other;
+		lib_keep(c);
+		lib_free(c);
+		lib_use(c, kind);
+	}
 	lib_free(c);
-	c->lib_used = 1;                /* offset 0 means "none" */
-	c->shw = 0;
-	c->sel = 0;
-	c->top = 0;
-	c->fs = kind == L_MUSIC ? fscan(MDIR, M_ARGS, SCAN_DEPTH) : fscan(VDIR, V_ARGS, SCAN_DEPTH);
-	c->lib_kind = (u8)kind;
-	if (!c->fs) {
+	c->lb->used = 1;                /* offset 0 means "none" */
+	c->lb->shw = 0;
+	c->lb->sel = 0;
+	c->lb->top = 0;
+	c->lb->fs = lib_scan(kind);
+	if (!c->lb->fs && other->kind && card_in()) {
+		/* the folder may be there and the stock code unable to hold two
+		 * scans at once (each is its own block, 0x615547e, but that was
+		 * never tried): let the other go and ask again */
+		c->lb = other;
+		lib_keep(c);
+		lib_free(c);
+		lib_use(c, kind);
+		c->lb->fs = lib_scan(kind);
+	}
+	c->lb->kind = (u8)kind;
+	if (!c->lb->fs) {
 		/* no such folder, or no card at all? */
-		c->lib_kind = L_NONE;
+		c->lb->kind = L_NONE;
 		return card_in() ? 0 : -1;
 	}
-	total = FS_COUNT(c->fs);
+	total = FS_COUNT(c->lb->fs);
 	if (total > 40)
 		message(c, "READING", "THE CARD", 0);
 	for (i = 1; i <= total; i++) {
@@ -1007,7 +1203,7 @@ static s32 lib_load(struct ctx *c, s32 kind)
 		lib_add(c, (u32)i);
 	}
 	/* shows by name, and each show's episodes by name */
-	for (i = 1; i < c->nv; i++) {
+	for (i = 1; i < c->lb->nv; i++) {
 		struct ep e = EP(c, i);
 		for (j = i; j > 0 && ep_before(c, &e, &EP(c, j - 1)); j--)
 			EP(c, j) = EP(c, j - 1);
@@ -1015,25 +1211,26 @@ static s32 lib_load(struct ctx *c, s32 kind)
 		if (!(i & 31))
 			housekeeping(c);
 	}
-	for (i = 0; i < c->nv; i++) {
+	for (i = 0; i < c->lb->nv; i++) {
 		if (i && same(STR(c, EP(c, i).show), STR(c, EP(c, i - 1).show)))
 			continue;
-		if (c->ns == MAX_SHOWS) {
-			c->nv = i;
+		if (c->lb->ns == MAX_SHOWS) {
+			c->lb->nv = i;
+			c->lb->over |= 1;           /* more folders than the shelf holds */
 			break;
 		}
-		c->sfirst[c->ns++] = (u16)i;
+		c->lb->sfirst[c->lb->ns++] = (u16)i;
 	}
-	c->sfirst[c->ns] = (u16)c->nv;
-	if (!c->nv)
+	c->lb->sfirst[c->lb->ns] = (u16)c->lb->nv;
+	if (!c->lb->nv)
 		lib_free(c);
-	return c->nv;
+	return c->lb->nv;
 }
 
 /* 1 while the card the library was read from is still in: something on it opens. */
 static s32 lib_alive(struct ctx *c)
 {
-	void *f = c->fs ? fselect(c->fs, FSEL_BY_NUMBER, 1) : 0;
+	void *f = c->lb->fs ? fselect(c->lb->fs, FSEL_BY_NUMBER, 1) : 0;
 	if (f)
 		fclose(f);
 	return f != 0;
@@ -1042,25 +1239,26 @@ static s32 lib_alive(struct ctx *c)
 /* The library of this kind, read from the card unless it is the one in memory. */
 static s32 lib_want(struct ctx *c, s32 kind)
 {
-	if (c->lib_kind == kind && lib_alive(c))
-		return c->nv;
+	lib_use(c, kind);
+	if (c->lb->kind == kind && lib_alive(c))
+		return c->lb->nv;
 	return lib_load(c, kind);
 }
 
 /* Episodes of the show on the shelf: how many, and which video the k-th is. */
 static s32 ep_count(struct ctx *c)
 {
-	return c->sfirst[c->shw + 1] - c->sfirst[c->shw];
+	return c->lb->sfirst[c->lb->shw + 1] - c->lb->sfirst[c->lb->shw];
 }
 
 static s32 ep_video(struct ctx *c, s32 k)
 {
-	return c->sfirst[c->shw] + k;
+	return c->lb->sfirst[c->lb->shw] + k;
 }
 
 static const char *show_name(struct ctx *c, s32 show)
 {
-	return STR(c, EP(c, c->sfirst[show]).show);
+	return STR(c, EP(c, c->lb->sfirst[show]).show);
 }
 
 /* Shows: a shelf of stills, the one in the middle named in a band at the
@@ -1082,7 +1280,10 @@ static s32 still(struct ctx *c, s32 v, u8 *fb)
 static void corner(struct ctx *c, u8 *fb, s32 y, s32 pos, s32 n, u16 col)
 {
 	char t[12], *e;
-	if ((s32)(c->vol_until - now()) > 0) {      /* the knob just moved */
+	if (c->mute) {
+		scat(t, "MUTE");
+		col = C_ACCENT;
+	} else if ((s32)(c->vol_until - now()) > 0) {   /* the knob just moved */
 		e = scat(t, "\x03");
 		num(e, c->vol, 1);
 		col = C_ACCENT;
@@ -1105,7 +1306,7 @@ static void card(struct ctx *c, u8 *fb, s32 show, s32 x0, s32 dim)
 {
 	u16 *d = (u16 *)fb, *s = (u16 *)SCRATCH;
 	s32 x, y = 0, r;
-	if (!video_open(c, c->sfirst[show]))
+	if (!video_open(c, c->lb->sfirst[show]))
 		return;
 	if (!fseek(c->vf, c->hd.frame_off + (c->hd.nframes / 8) * FRAME, 0))
 		while (y < H) {
@@ -1129,16 +1330,16 @@ static void card(struct ctx *c, u8 *fb, s32 show, s32 x0, s32 dim)
 static void draw_shelf(struct ctx *c)
 {
 	u8 *fb = backbuf(c);
-	const char *name = show_name(c, c->shw);
+	const char *name = show_name(c, c->lb->shw);
 	char t[16], *e;
 	s32 n = ep_count(c), k, y;
 	fill(fb, 0, 0, W, H, C_BLACK);
 	fill(fb, 39, SHELF_Y - 1, 82, 66, C_ACCENT);
 	fill(fb, 40, SHELF_Y, 80, 64, C_BAR);
-	if (c->ns > 1)
+	if (c->lb->ns > 1)
 		for (k = -1; k <= 1; k += 2)
-			card(c, fb, (c->shw + k + c->ns) % c->ns, 40 + k * 84, 1);
-	card(c, fb, c->shw, 40, 0);
+			card(c, fb, (c->lb->shw + k + c->lb->ns) % c->lb->ns, 40 + k * 84, 1);
+	card(c, fb, c->lb->shw, 40, 0);
 	/* the name in full: up to three lines of 25 */
 	y = wrap(0, 0, 0, name, 0, 25, 3) > 2 ? H - 46 : H - 40;
 	fill(fb, 0, y, W, H - y, C_BAR);
@@ -1147,7 +1348,7 @@ static void draw_shelf(struct ctx *c)
 	e = num(t, n, 1);
 	scat(e, n == 1 ? " VIDEO" : " EPISODES");
 	text(fb, 5, H - 12, t, C_GREY, 1, 0);
-	corner(c, fb, H - 12, c->shw, c->ns, C_GREY);
+	corner(c, fb, H - 12, c->lb->shw, c->lb->ns, C_GREY);
 	show(c);
 }
 
@@ -1161,7 +1362,7 @@ static void draw_shelf(struct ctx *c)
 #define B_CHARS 25
 static s32 row_h(struct ctx *c, s32 k)
 {
-	if (k != c->sel)
+	if (k != c->lb->sel)
 		return B_ROW;
 	return B_ROW - 10 + 10 * wrap(0, 0, 0, STR(c, EP(c, ep_video(c, k)).name), 0, B_CHARS, 5);
 }
@@ -1169,14 +1370,14 @@ static s32 row_h(struct ctx *c, s32 k)
 static void draw_list(struct ctx *c)
 {
 	u8 *fb = backbuf(c);
-	const char *name = show_name(c, c->shw);
+	const char *name = show_name(c, c->lb->shw);
 	s32 i, k, y, n = ep_count(c), bar;
-	if (c->sel < c->top)
-		c->top = c->sel;
-	while (B_TOP + (c->sel - c->top) * B_ROW + row_h(c, c->sel) > H)
-		c->top++;
+	if (c->lb->sel < c->lb->top)
+		c->lb->top = c->lb->sel;
+	while (B_TOP + (c->lb->sel - c->lb->top) * B_ROW + row_h(c, c->lb->sel) > H)
+		c->lb->top++;
 	/* the middle of the frame (rows 38..88) under the title bar */
-	if (still(c, ep_video(c, c->sel), fb))
+	if (still(c, ep_video(c, c->lb->sel), fb))
 		for (i = 0; i < 51 * W * 2; i++)
 			fb[i + 13 * W * 2] = fb[i + 38 * W * 2];
 	bar = wrap(0, 0, 0, name, 0, 19, 2) > 1 ? 23 : 13;
@@ -1184,17 +1385,17 @@ static void draw_list(struct ctx *c)
 	fill(fb, 0, 64, W, H - 64, C_BLACK);
 	fill(fb, 0, 64, W, 1, C_DIM);
 	wrap(fb, 4, 3, name, C_ACCENT, 19, 2);
-	for (k = c->top, y = B_TOP; k < n && y + row_h(c, k) <= H; y += row_h(c, k), k++) {
+	for (k = c->lb->top, y = B_TOP; k < n && y + row_h(c, k) <= H; y += row_h(c, k), k++) {
 		const char *t = STR(c, EP(c, ep_video(c, k)).name);
-		if (k == c->sel) {
+		if (k == c->lb->sel) {
 			fill(fb, 0, y, W, row_h(c, k) - 1, C_SEL);
 			fill(fb, 0, y, 2, row_h(c, k) - 1, C_MARK);
 			wrap(fb, 5, y + 4, t, C_WHITE, B_CHARS, 5);
 		} else {
-			text(fb, 5, y + 4, t, C_GREY, 1, B_CHARS);
+			text_cut(fb, 5, y + 4, t, C_GREY, 1, B_CHARS);
 		}
 	}
-	corner(c, fb, 3, c->sel, n, C_GREY);
+	corner(c, fb, 3, c->lb->sel, n, C_GREY);
 	show(c);
 }
 
@@ -1275,8 +1476,11 @@ static void draw_bar(struct ctx *c, u8 *fb, u32 pos, u32 dur, s32 paused)
 	text(fb, x - 8, H - 11, "\x03", C_GREY, 1, 0);
 }
 
+static void draw_sleep(struct ctx *c, u8 *fb, s32 solid);
+
 static void draw_osd(struct ctx *c, u8 *fb)
 {
+	draw_sleep(c, fb, 1);
 	draw_bar(c, fb, play_pos(c), c->hd.duration_ms, c->paused);
 }
 
@@ -1306,7 +1510,10 @@ static int present(struct ctx *c, s32 f)
 
 static void video_close(struct ctx *c)
 {
-	audio_stop(c);
+	/* the decoder is the video's only when no music or sleep sound is on:
+	 * the shelf opens videos for their stills while the music plays */
+	if (c->s_kind == S_OFF)
+		audio_stop(c);
 	if (c->vf)
 		fclose(c->vf);
 	c->vf = 0;
@@ -1316,10 +1523,10 @@ static int video_open(struct ctx *c, s32 i)
 {
 	struct tvv *hd = &c->hd;
 	video_close(c);
-	if (!c->fs)
+	if (!c->lb->fs)
 		return 0;
 	c->cur = EP(c, i).num;
-	c->vf = fselect(c->fs, FSEL_BY_NUMBER, c->cur);
+	c->vf = fselect(c->lb->fs, FSEL_BY_NUMBER, c->cur);
 	if (!c->vf)
 		return 0;
 	if (fread(c->vf, hd, sizeof *hd) != sizeof *hd || hd->magic != MAGIC ||
@@ -1350,7 +1557,10 @@ static u32 __attribute__((noinline)) skip_to(struct ctx *c, s32 a)
  * the level and unmutes. */
 static void __attribute__((noinline)) knob(struct ctx *c, s32 a)
 {
+	u8 was = c->mute;
 	c->mute = a == A_MUTE && !c->mute;
+	if (was && !c->mute)
+		ramp_start(c);              /* back from mute: up from 0, not at once */
 	set_volume(c, c->vol + a - A_MUTE);
 }
 
@@ -1416,7 +1626,7 @@ static s32 play(struct ctx *c, s32 i)
 			case A_DOWN:
 			case A_NEXT:
 				/* nothing after the last episode: stay in this one */
-				if (c->sel + 1 >= ep_count(c))
+				if (c->lb->sel + 1 >= ep_count(c))
 					break;
 				video_close(c);
 				return P_NEXT;
@@ -1435,7 +1645,7 @@ static s32 play(struct ctx *c, s32 i)
 			}
 		}
 		/* redraw when the frame changes, or the bar appears/disappears/updates */
-		if (f != c->shown || last == -1 || c->osd_drawn != osd_wanted(c)) {
+		if (f != c->shown || last == -1 || c->osd_drawn != osd_wanted(c) || warn_due(c)) {
 			if (!present(c, f)) {
 				video_close(c);
 				return P_ERROR;
@@ -1460,7 +1670,13 @@ static void power_off(struct ctx *c)
 	snd_stop(c);
 	message(c, "GOODBYE", 0, 0);
 	lcd_wait(c);
-	divoom_power_off();         /* Divoom's own power-off, as its menu does */
+	if (VOICE_CFG)
+		VOICE_CFG[VOICE_PCT] = 0;
+	/* Message 313 (0x60661fa), which goes straight to the power-off
+	 * (0x602b4c2 -> 0x602938e -> 0x6050e48): no voice is played on this
+	 * way. Divoom's own menu and its flat-battery path go through
+	 * 0x60672e8 instead, which plays "poweroff.mp3" first. */
+	divoom_power_off();
 	sleep_ms(5000);
 	soft_poweroff(0);           /* only if that did not happen */
 	for (;;)
@@ -1474,7 +1690,7 @@ static void play_from(struct ctx *c, s32 k)
 {
 	s32 r, n = ep_count(c);
 	for (;;) {
-		c->sel = k;
+		c->lb->sel = k;
 		r = play(c, ep_video(c, k));
 		c->key_ms = now();      /* a video is not time without a key */
 		if (r == P_ERROR) {
@@ -1508,15 +1724,17 @@ static void snd_stop(struct ctx *c)
 {
 	if (c->s_kind == S_RADIO)
 		radio_off(c);
-	if (c->afd && !c->a_end && c->dvol && c->s_kind != S_OFF && !c->s_paused) {
+	if (c->afd && !c->a_end && c->dvol && c->s_kind != S_OFF && !c->s_paused && c->lvl) {
+		c->lvl = 0;
 		dvol_set(c->dvol, 0xffff, 0);
 		sleep_ms(120);
 	}
-	audio_stop(c);
+	if (c->s_kind != S_OFF)
+		audio_stop(c);              /* not a video's sound: that is video_close's */
 	c->s_kind = S_OFF;
 	c->s_paused = 0;
 	c->a_end = 1;
-	vol_apply(c);                   /* Divoom's saved level is the knob's again */
+	vol_apply(c);                   /* Divoom keeps the knob's level for the next power-on */
 }
 
 /* ---- music ---- */
@@ -1525,7 +1743,7 @@ static void snd_stop(struct ctx *c)
 static s32 album_of(struct ctx *c, s32 v)
 {
 	s32 s = 0;
-	while (s + 1 < c->ns && c->sfirst[s + 1] <= v)
+	while (s + 1 < c->lb->ns && c->lb->sfirst[s + 1] <= v)
 		s++;
 	return s;
 }
@@ -1533,13 +1751,14 @@ static s32 album_of(struct ctx *c, s32 v)
 static void music_play(struct ctx *c, s32 v)
 {
 	snd_stop(c);
-	if (c->lib_kind != L_MUSIC || v < 0 || v >= c->nv)
+	if (c->lb->kind != L_MUSIC || v < 0 || v >= c->lb->nv)
 		return;
 	c->s_kind = S_MUSIC;
 	c->s_item = v;
 	c->s_sec = 0;
 	c->a_err = 0;
-	c->af = fselect(c->fs, FSEL_BY_NUMBER, EP(c, v).num);
+	ramp_start(c);
+	c->af = fselect(c->lb->fs, FSEL_BY_NUMBER, EP(c, v).num);
 	if (!c->af) {
 		c->a_err = 1;
 		return;
@@ -1557,7 +1776,7 @@ static void music_play(struct ctx *c, s32 v)
 static void music_step(struct ctx *c, s32 d)
 {
 	s32 s = album_of(c, c->s_item), v = c->s_item + d;
-	if (v < c->sfirst[s] || v >= c->sfirst[s + 1])
+	if (v < c->lb->sfirst[s] || v >= c->lb->sfirst[s + 1])
 		snd_stop(c);
 	else
 		music_play(c, v);
@@ -1580,8 +1799,13 @@ static u32 music_total(struct ctx *c)
 	return c->afd && c->a_run ? DEC_TOTAL(FD_DEC(c->afd)) : 0;
 }
 
-/* Pause and resume, as the stock code does to this kind of decoder when
- * something else needs the output for a moment (0x6199a02, 0x61999cc). */
+/*
+ * Pause and resume, as the stock code does to this kind of decoder
+ * (0x61999ec..0x6199a1e and 0x61999c0..0x61999e8): the decoder, then its
+ * mixer channel, and the 0x100 mark in its state, which is all that tells
+ * the stock code it is paused. Stock stops a paused decoder as it is
+ * (0x619907e never looks at the mark), and so does snd_stop.
+ */
 static void music_pause(struct ctx *c)
 {
 	DECP dec;
@@ -1594,27 +1818,31 @@ static void music_pause(struct ctx *c)
 		sleep_ms(120);
 		dec_pause(DEC_DECODER(dec));
 		mix_ch_pause(DEC_MIX(dec), 1);
+		DEC_STATE(dec) |= 0x100;
 	} else {
+		DEC_STATE(dec) &= ~0x100u;
 		mix_ch_pause(DEC_MIX(dec), 0);
 		dec_start(DEC_DECODER(dec));
 		c->s_paused = 0;
+		ramp_start(c);
 		vol_apply(c);
 	}
 }
 
-#ifndef HOST
-/* 10 s on or back: the decoder's own fast forward and rewind, which Divoom's
- * player calls through 0x61923b8 and 0x61923ce (with 3 s). Not every decoder
- * has them (AAC does not). */
+/*
+ * About 9 s on or back, with the stock calls Divoom's own player uses
+ * (0x61923b8, 0x61923ce): each asks the decoder for 3 s and does nothing,
+ * giving -22, when that decoder has no such thing (AAC) or has not found
+ * its first frame yet (MP3: 0x618b346). The MP3 decoder counts the calls
+ * (0x618b368), so three make 9 s.
+ */
 static void dec_skip(DECP dec, s32 back)
 {
-	u8 *d = DEC_DECODER(dec);
-	void **ops = *(void ***)(d + 56);
-	int (*fn)(void *, int) = ops ? (int (*)(void *, int))ops[back ? 7 : 6] : 0;
-	if (fn)
-		fn(*(void **)(d + 68), 10);
+	s32 i;
+	for (i = 0; i < 3; i++)
+		if ((back ? dec_rewind(DEC_DECODER(dec)) : dec_forward(DEC_DECODER(dec))) < 0)
+			break;
 }
-#endif
 
 /* ---- sleep sounds ---- */
 
@@ -1674,12 +1902,64 @@ static void noise_find(struct ctx *c)
 	}
 }
 
+/* Bytes in the MPEG audio frame that starts at b; 0 when it is not one. */
+static u32 mp3_frame(const u8 *b)
+{
+	static const u8 kb8[2][15] = {
+		{ 0, 4, 5, 6, 7, 8, 10, 12, 14, 16, 20, 24, 28, 32, 40 },   /* MPEG 1, layer III, kbit/s / 8 */
+		{ 0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 12, 14, 16, 18, 20 },      /* MPEG 2 and 2.5 */
+	};
+	static const u16 hz[3] = { 44100, 48000, 32000 };
+	u32 ver = (b[1] >> 3) & 3, br = b[2] >> 4, sr = (b[2] >> 2) & 3, rate;
+	if (b[0] != 0xff || (b[1] & 0xe6) != 0xe2 || ver == 1 || !br || br == 15 || sr == 3)
+		return 0;
+	rate = hz[sr] >> (ver == 3 ? 0 : ver == 2 ? 1 : 2);
+	return (ver == 3 ? 144000u : 72000u) * kb8[ver != 3][br] * 8 / rate + ((b[2] >> 1) & 1);
+}
+
 /*
- * Starts a sleep sound. Divoom's MP3 ones are played as its own code plays
- * them: the decoder is given the file's path and reads it itself. Noise and
- * the PCM sounds are a WAV file made up as the decoder reads (a_read); it
- * still wants a real file to open first: the player's own on the card, or
- * with no card in, one of the speaker's sounds other than the one read here.
+ * The part of an MP3 file that is sound: after an ID3v2 tag and the frame
+ * that only describes the file ("Xing", "Info"), before an ID3v1 tag. Played
+ * round and round it is one stream of frames. 0 when it is not such a file.
+ */
+static s32 mp3_span(struct ahdl *h)
+{
+	u8 *b = SCRATCH;
+	u32 size = (u32)flen(h->f), start = 0, end = size, n, i;
+	if (size < 1024 || fseek(h->f, 0, 0) || fread(h->f, b, 10) != 10)
+		return 0;
+	if (b[0] == 'I' && b[1] == 'D' && b[2] == '3')
+		start = 10 + (((u32)b[6] & 127) << 21 | ((u32)b[7] & 127) << 14 | ((u32)b[8] & 127) << 7 | (b[9] & 127)) +
+		        (b[5] & 0x10 ? 10 : 0);
+	if (start + 512 > size || fseek(h->f, start, 0) || fread(h->f, b, 64) != 64)
+		return 0;
+	n = mp3_frame(b);
+	if (!n)
+		return 0;
+	for (i = 4; i < 44; i++)
+		if ((b[i] == 'X' && b[i + 1] == 'i' && b[i + 2] == 'n' && b[i + 3] == 'g') ||
+		    (b[i] == 'I' && b[i + 1] == 'n' && b[i + 2] == 'f' && b[i + 3] == 'o')) {
+			start += n;
+			break;
+		}
+	if (!fseek(h->f, size - 128, 0) && fread(h->f, b, 3) == 3 && b[0] == 'T' && b[1] == 'A' && b[2] == 'G')
+		end = size - 128;
+	if (start + 512 > end)
+		return 0;
+	h->lstart = start;
+	h->lspan = end - start;
+	return 1;
+}
+
+/*
+ * Starts a sleep sound, as one stream hours long with no gap where the
+ * sound comes round again: noise and Divoom's PCM sounds are a WAV file
+ * made up as the decoder reads it (a_read), Divoom's MP3 sounds are their
+ * frames over and over. The decoder still wants a real file to open first:
+ * the player's own on the card, or with no card in, one of the speaker's
+ * sounds other than the one read here. An MP3 that is not what it should be
+ * is played the way Divoom plays it, by its path (0x60275d2), and starts
+ * again when it ends.
  */
 static void noise_play(struct ctx *c, s32 id)
 {
@@ -1690,11 +1970,7 @@ static void noise_play(struct ctx *c, s32 id)
 	c->s_kind = S_NOISE;
 	c->s_item = id;
 	c->a_err = 0;
-	if (id >= N_GEN + N_PCM) {
-		scat(path, noise_path(c, id));
-		dec_open(c, path, 1, 0);            /* MP3 */
-		return;
-	}
+	ramp_start(c);
 	path[0] = 0;
 	if (card_in()) {
 		scat(path, BIN_PATH);
@@ -1706,6 +1982,7 @@ static void noise_play(struct ctx *c, s32 id)
 			}
 	}
 	h->f = 0;
+	h->base = 0;
 	h->fpos = 0xffffffff;
 	h->clen = 0;
 	h->mode = SRC_GEN;
@@ -1727,25 +2004,58 @@ static void noise_play(struct ctx *c, s32 id)
 			return;
 		}
 	}
+	if (id >= N_GEN + N_PCM) {
+		if (path[0] && mp3_span(h)) {
+			h->mode = SRC_LOOP;
+			h->size = LOOP_BYTES;
+			dec_open(c, path, 1, 1);        /* MP3 */
+			return;
+		}
+		fclose(c->af);
+		c->af = 0;
+		scat(path, noise_path(c, id));
+		dec_open(c, path, 1, 0);
+		return;
+	}
 	h->size = 44 + wav_bytes(h);
 	dec_open(c, path[0] ? path : 0, 4, 1);      /* WAV */
 }
 
 /*
- * Called on every pass of every loop (housekeeping): the next track when one
- * ends, a sleep sound again when it ends, and the sleep timer, which takes
- * the level down over its last seconds and then switches the speaker off.
+ * Called on every pass of every loop (housekeeping): a sound that has just
+ * started coming up a level at a time, the next track when one ends, a sleep
+ * sound again when it ends, the card going while music plays, and the sleep
+ * timer, which takes the level down to 0 over its last minute and then
+ * switches the speaker off.
  */
 static void snd_service(struct ctx *c)
 {
+	u32 t = now();
+	if (c->ramp < VOL_MAX && t - c->ramp_ms >= RAMP_MS &&
+	    (c->s_kind == S_RADIO || (c->afd && c->a_run))) {
+		c->ramp_ms = t;
+		c->ramp++;
+		vol_apply(c);
+	}
+	if (c->s_kind == S_MUSIC && t - c->alive_ms >= 1000) {
+		struct lib *was = lib_use(c, L_MUSIC);
+		c->alive_ms = t;
+		if (!lib_alive(c))
+			lib_free(c);                /* the card is gone: the music with it */
+		c->lb = was;
+	}
 	if (c->a_end && !c->s_paused) {
 		if (c->s_kind == S_MUSIC) {
+			struct lib *was = lib_use(c, L_MUSIC);
 			/* a track that will not play is passed over; three in a row stop it */
 			c->s_bad = c->a_err ? c->s_bad + 1 : 0;
-			if (c->s_bad >= 3)
+			if (c->a_err && !lib_alive(c))
+				lib_free(c);            /* not a bad file: the card is gone */
+			else if (c->s_bad >= 3)
 				snd_stop(c);
 			else
 				music_step(c, 1);
+			c->lb = was;
 		} else if (c->s_kind == S_NOISE) {
 			if (c->a_err)
 				snd_stop(c);
@@ -1754,12 +2064,14 @@ static void snd_service(struct ctx *c)
 		}
 	}
 	if (c->sleep_end) {
-		s32 left = (s32)(c->sleep_end - now()), f;
+		s32 left = (s32)(c->sleep_end - t), f = 0;
 		if (left <= 0) {
 			c->sleep_end = 0;
 			power_off(c);
 		}
-		f = left < FADE_MS ? VOL_MAX - left / (FADE_MS / VOL_MAX) : 0;
+		/* from the level it is at down to 0, evenly over the last minute */
+		if (left < FADE_MS)
+			f = c->vol - (c->vol * (left / 100) + FADE_MS / 100 - 1) / (FADE_MS / 100);
 		if (f != c->fade) {
 			c->fade = (u8)f;
 			vol_apply(c);
@@ -1774,14 +2086,16 @@ static void sleep_set(struct ctx *c, s32 sel)
 	if (sleep_min[sel] && !c->sleep_end)
 		c->sleep_end = 1;
 	if (c->fade) {
+		/* back from the fade: up a level at a time from where it is */
 		c->fade = 0;
+		c->ramp = c->lvl > 0 ? (u8)c->lvl : 0;
+		c->ramp_ms = now();
 		vol_apply(c);
 	}
 }
 
 /* ---- radio ---- */
 
-#ifndef HOST
 /*
  * The radio's sound comes in on the chip's analogue input and is played by
  * Divoom's "linein" stream. Its radio (0x60544e8..0x60545f4) sets one up
@@ -1799,7 +2113,7 @@ static s32 linein_open(void)
 	if (!d)
 		return 0;
 	LINEIN_DEC = d;
-	*(u32 *)(d + 428) = timer_get_ms();         /* its id: any number */
+	*(u32 *)(d + 428) = timer_get_ms() | 1;     /* its id: any number */
 	n = (u32)out_channels() & 15;
 	*(u16 *)(d + 4) = (u16)(2 | (n << 4));      /* two channels in, n out */
 	*(u32 *)(d + 432) = 0x18;                   /* the FM input */
@@ -1807,71 +2121,17 @@ static s32 linein_open(void)
 	*(u32 *)(d + 8) = 44100;
 	d[172] = 2;                                 /* priority */
 	d[173] = 8;
-	*(void **)(d + 180) = (void *)linein_wait;
+	PSET(d + 180, linein_wait);
 	clock_add(256);
 	dec_add_wait(DEC_TASK, d + 164);
 	return LINEIN_DEC != 0;                     /* the handler frees it when it fails */
 }
-#endif
 
 static char *freq_str(char *d, u32 f)
 {
 	d = num(d, f / 100, 1);
 	*d++ = '.';
 	return num(d, f % 100 / 10, 1);
-}
-
-/* The saved stations: a text file on the card, a frequency in MHz on each line. */
-static void radio_load(struct ctx *c)
-{
-	void *f = fopen(FM_FILE, "r");
-	u8 *b = SCRATCH;
-	s32 n, i;
-	u32 v = 0, digits = 0, dot = 0;
-	if (!f)
-		return;                     /* no card: keep what is in memory */
-	n = fread(f, b, 512);
-	fclose(f);
-	c->fm_n = 0;
-	for (i = 0; i <= n; i++) {
-		u8 ch = i < n ? b[i] : '\n';
-		if (digit((char)ch) && !(dot && digits > 3)) {
-			v = v * 10 + (ch - '0');
-			digits++;
-		} else if (ch == '.' && !dot) {
-			dot = 1;
-			digits = 3;                 /* one more digit counts */
-		} else {
-			if (!dot)
-				v *= 10;
-			v *= 10;                    /* tenths of a MHz to 10 kHz */
-			if (digits && v >= FM_LOW && v <= FM_HIGH && c->fm_n < FM_MAX)
-				c->fm_pre[c->fm_n++] = (u16)v;
-			v = digits = dot = 0;
-		}
-	}
-	c->fm_unsaved = 0;
-}
-
-/* Written whole each time, always 256 bytes, so an older, longer file leaves nothing behind. */
-static void radio_save(struct ctx *c)
-{
-	char *b = (char *)SCRATCH, *e = b;
-	void *f;
-	s32 i;
-	for (i = 0; i < c->fm_n; i++) {
-		e = freq_str(e, c->fm_pre[i]);
-		*e++ = '\n';
-	}
-	while (e < b + 256)
-		*e++ = '\n';
-	c->fm_unsaved = 1;
-	f = fopen(FM_FILE, "w+");
-	if (!f)
-		return;
-	if (fwrite(f, b, 256) == 256)
-		c->fm_unsaved = 0;
-	fclose(f);
 }
 
 static s32 radio_find(struct ctx *c, u32 f)
@@ -1894,6 +2154,80 @@ static void radio_add(struct ctx *c, u32 f)
 	c->fm_pre[i] = (u16)f;
 }
 
+#define FM_BYTES 256
+/*
+ * The saved stations: a text file on the card, a frequency in MHz on each
+ * line ("89.1"). Only its first 256 bytes count, and only lines that are a
+ * frequency of the band and nothing else, so a file that is something else
+ * gives no stations rather than wrong ones.
+ */
+static void radio_load(struct ctx *c)
+{
+	void *f = fopen(FM_FILE, "r");
+	u8 *b = SCRATCH;
+	s32 n, i;
+	u32 ip = 0, nd = 0, fr = 0, nf = 0, bad = 0;
+	if (!f)
+		return;                     /* no card: keep what is in memory */
+	n = fread(f, b, FM_BYTES);
+	fclose(f);
+	c->fm_n = 0;
+	for (i = 0; i <= n; i++) {
+		u8 ch = i < n ? b[i] : '\n';
+		if (ch == '\n' || ch == '\r') {
+			u32 v = ip * 100 + fr * 10;
+			if (!bad && nd >= 2 && nd <= 3 && nf <= 1 && v >= FM_LOW && v <= FM_HIGH)
+				radio_add(c, v);
+			ip = nd = fr = nf = bad = 0;
+		} else if (digit((char)ch) && !nf && nd < 4 && !bad) {
+			ip = ip * 10 + (ch - '0');
+			nd++;
+		} else if (ch == '.' && !nf && !bad && i + 1 < n && digit((char)b[i + 1])) {
+			fr = b[++i] - '0';
+			nf = 1;
+		} else {
+			bad = 1;
+		}
+	}
+	c->fm_unsaved = 0;
+}
+
+/*
+ * Written whole each time and always 256 bytes from the start of the file,
+ * the rest of them line ends, so it does not matter whether the stock "w+"
+ * empties a file that is there (0x60151fc only ever writes new ones): what
+ * an older list leaves behind is written over. Read back to see that it is
+ * there; if not, the screen says the stations are not kept.
+ */
+static void radio_save(struct ctx *c)
+{
+	char *b = (char *)SCRATCH, *e = b;
+	void *f;
+	s32 i, ok = 0;
+	for (i = 0; i < c->fm_n; i++) {
+		e = freq_str(e, c->fm_pre[i]);
+		*e++ = '\n';
+	}
+	while (e < b + FM_BYTES)
+		*e++ = '\n';
+	c->fm_unsaved = 1;
+	f = fopen(FM_FILE, "w+");
+	if (!f)
+		return;
+	fseek(f, 0, 0);
+	ok = fwrite(f, b, FM_BYTES) == FM_BYTES;
+	fclose(f);
+	f = ok ? fopen(FM_FILE, "r") : 0;
+	if (!f)
+		return;
+	if (fread(f, b + FM_BYTES, FM_BYTES) == FM_BYTES) {
+		for (i = 0; i < FM_BYTES && b[i] == b[FM_BYTES + i]; i++)
+			;
+		c->fm_unsaved = i < FM_BYTES;
+	}
+	fclose(f);
+}
+
 static void radio_tune(struct ctx *c, u32 f)
 {
 	if (f < FM_LOW)
@@ -1904,13 +2238,19 @@ static void radio_tune(struct ctx *c, u32 f)
 	fm_mute(c->fm, 1);              /* no noise while the chip moves */
 	fm_set_fre(c->fm, (u16)f);
 	fm_mute(c->fm, c->mute);
+	c->fm_muted = c->mute;
 }
 
+/* Off, in the order Divoom's radio leaves (0x6054a32): the stream, its "radio
+ * is on" mark, the amplifier back, the chip's power. */
 static void radio_off(struct ctx *c)
 {
 	fm_mute(c->fm, 1);
-	linein_close();
+	c->fm_muted = 1;
+	if (LINEIN_DEC)
+		linein_close();
 	fm_close(c->fm);
+	FM_ON = 0;
 	fm_amp(1);
 	fm_power(0);
 	c->s_kind = S_OFF;
@@ -1918,37 +2258,58 @@ static void radio_off(struct ctx *c)
 
 /*
  * Switches the radio on, in the order Divoom's own radio does (0x6054368):
- * power, the bus, ask the chip who it is, set it up, the amplifier's FM
- * setting, then the stream. The chip stays muted until the stream runs at
- * the level the knob is at. 0 when the chip does not answer.
+ * power, its "radio is on" mark (which keeps the chip from sleeping,
+ * 0x6056398), the system clock to 192 MHz as every Divoom app sets it on
+ * entry (0x6054388), the bus, ask the chip who it is, set it up, the
+ * amplifier's FM setting, then the stream.
+ *
+ * Nothing is heard until the stream's volume stage is there and at 0: the
+ * chip stays muted through all of it. The stage is made at full level and
+ * given the saved music level by the stock handler (0x6058c3c), which is
+ * the knob's, capped; the player then sets it to 0, takes the chip's mute
+ * off and brings the level up a step at a time (snd_service).
+ * 0: the chip does not answer. -1: the stream did not start.
  */
 static s32 radio_on(struct ctx *c)
 {
+	u32 t;
 	snd_stop(c);
+	source_cap(c);
 	zero(c->fm, sizeof c->fm);
 	c->fm[1] = 50;                  /* the bus delay Divoom's board file gives (0x60b6da5) */
 	fm_power(1);
+	FM_ON = 1;
+	app_clock_192();
 	sleep_ms(100);
 	soft_iic_init(0);
 	if (!fm_read_id(c->fm)) {
+		FM_ON = 0;
 		fm_power(0);
 		return 0;
 	}
 	fm_init(c->fm);
 	fm_mute(c->fm, 1);
+	c->fm_muted = 1;
 	FM_BAND = 0;
 	if (c->fm_freq < FM_LOW || c->fm_freq > FM_HIGH)
 		c->fm_freq = c->fm_n ? c->fm_pre[0] : FM_LOW;
 	fm_set_fre(c->fm, c->fm_freq);
 	fm_amp(0);
+	c->saved = (s8)c->vol;
 	app_audio_set_volume(1, c->vol, 0);
 	if (!linein_open()) {
 		radio_off(c);
-		return 0;
+		return -1;
 	}
+	for (t = now(); !DVOL_LIST || !dvol_find(DVOL_LIST, LINEIN_NAME); nap())
+		if (now() - t > 2000 || !LINEIN_DEC) {
+			radio_off(c);
+			return -1;
+		}
 	c->s_kind = S_RADIO;
-	sleep_ms(300);                  /* the stream's stage has settled */
-	vol_apply(c);                   /* its level, then the chip's mute off */
+	c->lvl = -1;
+	ramp_start(c);
+	vol_apply(c);                   /* the stage to 0, then the chip's mute off */
 	return 1;
 }
 
@@ -1980,8 +2341,12 @@ static char *hhmm(char *d, struct sys_time *t)
 static const char *playing(struct ctx *c)
 {
 	char *e = c->tmp;
-	if (c->s_kind == S_MUSIC)
-		return STR(c, EP(c, c->s_item).name);
+	if (c->s_kind == S_MUSIC) {
+		struct lib *was = lib_use(c, L_MUSIC);
+		const char *name = STR(c, EP(c, c->s_item).name);
+		c->lb = was;
+		return name;
+	}
 	if (c->s_kind == S_NOISE)
 		return noise_name(c, c->s_item);
 	if (c->s_kind != S_RADIO)
@@ -1989,6 +2354,18 @@ static const char *playing(struct ctx *c)
 	e = scat(e, "FM ");
 	freq_str(e, c->fm_freq);
 	return c->tmp;
+}
+
+/* "SLEEP 14M": what is left of the sleep timer, for a corner of a screen. 0 when it is not set. */
+static char *sleep_str(struct ctx *c, char *d)
+{
+	char *e;
+	if (!c->sleep_end)
+		return 0;
+	e = scat(d, "SLEEP ");
+	e = num(e, (c->sleep_end - now() + 59999) / 60000, 1);
+	scat(e, "M");
+	return d;
 }
 
 #define M_ROW 15
@@ -2007,11 +2384,12 @@ static s32 menu_row_h(struct ctx *c, struct menu *m, s32 k)
 static void draw_menu(struct ctx *c, struct menu *m)
 {
 	u8 *fb = backbuf(c);
-	s32 k, y, y0, bottom = m->foot ? H - 12 : H;
+	s32 k, y, y0, bottom = H - (m->foot ? 12 : 0) - (m->hint ? 11 : 0);
 	fill(fb, 0, 0, W, H, C_BLACK);
 	y0 = wrap(0, 0, 0, m->title, 0, 19, 2) > 1 ? 23 : 13;
 	wrap(fb, 4, 3, m->title, C_ACCENT, 19, 2);
-	if (m->corner && (s32)(c->vol_until - now()) <= 0)
+	/* the knob's level for a moment after it moves, and MUTE for as long as it is */
+	if (m->corner && !c->mute && (s32)(c->vol_until - now()) <= 0)
 		text(fb, W - 5 - text_w(m->corner, 1), 3, m->corner, C_GREY, 1, 0);
 	else
 		corner(c, fb, 3, m->sel, m->n, C_GREY);
@@ -2031,27 +2409,34 @@ static void draw_menu(struct ctx *c, struct menu *m)
 			fill(fb, 0, y, 2, h - 1, C_MARK);
 		}
 		if (m->big)
-			text(fb, 13, y + 5, t, k == m->sel ? C_WHITE : C_GREY, 2, 12);
+			text_cut(fb, 13, y + 5, t, k == m->sel ? C_WHITE : C_GREY, 2, 12);
 		else if (k == m->sel)
 			wrap(fb, 5, y + 4, t, C_WHITE, M_CHARS, 4);
 		else
-			text(fb, 5, y + 4, t, C_GREY, 1, M_CHARS);
+			text_cut(fb, 5, y + 4, t, C_GREY, 1, M_CHARS);
 		if (on)
 			text(fb, m->big ? 4 : W - 10, y + (m->big ? 9 : 4), "\x01", C_MARK, 1, 0);
 	}
+	y = bottom;
+	if (m->hint) {
+		fill(fb, 0, y, W, 1, C_DIM);
+		text_cut(fb, 4, y + 3, m->hint, C_GREY, 1, 25);
+		y += 11;
+	}
 	if (m->foot) {
-		fill(fb, 0, bottom, W, 1, C_DIM);
-		text(fb, 5, bottom + 3, "\x01", C_MARK, 1, 0);
-		text(fb, 14, bottom + 3, m->foot, C_GREY, 1, 24);
+		fill(fb, 0, y, W, 1, C_DIM);
+		text(fb, 5, y + 3, "\x01", C_MARK, 1, 0);
+		text_cut(fb, 14, y + 3, m->foot, C_GREY, 1, 24);
 	}
 	show(c);
 }
 
-static void saver(struct ctx *c);
+static s32 saver(struct ctx *c);
 /*
  * One pass of a screen's loop: the housekeeping, the screensaver when no key
- * has come for a while, the knob (volume, shown for a moment), and the next
- * key. *redraw is set when the screen is stale.
+ * has come for a while, the knob (a turn is the volume, its press is mute,
+ * here as everywhere; shown for a moment), and the next key. *redraw is set
+ * when the screen is stale.
  */
 static s32 menu_wait(struct ctx *c, s32 *redraw)
 {
@@ -2061,14 +2446,16 @@ static s32 menu_wait(struct ctx *c, s32 *redraw)
 		c->vol_until = 0;
 		*redraw = 1;
 	}
-	if (now() - c->key_ms >= SAVER_MS) {
-		saver(c);
+	if (warn_due(c))
 		*redraw = 1;
+	if (now() - c->key_ms >= SAVER_MS) {
+		a = saver(c);
+		*redraw = 1;                /* whatever woke it, the screen behind is drawn again */
+	} else {
+		a = next_action(c);
 	}
-	a = next_action(c);
-	if (a == A_VOLUP || a == A_VOLDN) {
-		c->mute = 0;
-		set_volume(c, c->vol + (a == A_VOLUP ? 1 : -1));
+	if (a == A_VOLUP || a == A_VOLDN || a == A_MUTE) {
+		knob(c, a);
 		c->vol_until = now() + 1500;
 		a = A_NONE;
 		*redraw = 1;
@@ -2089,6 +2476,8 @@ static void notice(struct ctx *c, const char *big, const char *l1, const char *l
 		housekeeping(c);
 		if (next_action(c) != A_NONE)
 			break;
+		if (warn_due(c))
+			message(c, big, l1, l2);
 		nap();
 	}
 }
@@ -2096,7 +2485,8 @@ static void notice(struct ctx *c, const char *big, const char *l1, const char *l
 /*
  * The videos or the music of the card, read now. With no card in, or none of
  * that kind on it, says so and waits for a card that has some; any key goes
- * back (0).
+ * back (0). A card with more on it than the player can hold is shown as far
+ * as it goes, and that is said once.
  */
 static s32 lib_wait(struct ctx *c, s32 kind)
 {
@@ -2106,8 +2496,16 @@ static s32 lib_wait(struct ctx *c, s32 kind)
 		if (!t || now() - t >= 1000) {
 			n = lib_want(c, kind);
 			t = now() | 1;
-			if (n > 0)
+			if (n > 0) {
+				if (c->lb->over == 1) {
+					c->lb->over = 2;
+					if (c->lb->ns >= MAX_SHOWS)
+						notice(c, "TOO MANY", "ONLY THE FIRST 200", "FOLDERS ARE SHOWN");
+					else
+						notice(c, "TOO MANY", "THE CARD HAS MORE FILES", "THAN CAN BE SHOWN");
+				}
 				return n;
+			}
 			if (shown != n) {
 				const char *what = kind == L_MUSIC ? "A MUSIC FOLDER" : "A VIDEOS FOLDER";
 				if (n)
@@ -2134,55 +2532,58 @@ static const char *const months[] = { "JAN", "FEB", "MAR", "APR", "MAY", "JUN",
 
 /*
  * The screen dimmed, with the time (when the clock has been set), what is
- * playing and the sleep timer; it all moves a little every minute. Any key
- * brings the screen back and does nothing else.
+ * playing and the sleep timer; it all moves a little every minute. The
+ * backlight goes to Divoom's lowest step, for a dark room, so everything is
+ * drawn white on black and the time as large as fits: that is as readable
+ * as a dim screen gets. Any key brings the screen back; the knob's turn or
+ * press is returned, to do what the knob does, and nothing else is.
  */
-static void saver(struct ctx *c)
+static s32 saver(struct ctx *c)
 {
 	u8 keep = c->bright;
 	u32 drawn = 0;
+	s32 a;
 	if (keep > SAVER_DIM)
 		c->bright = SAVER_DIM;
 	for (;;) {
 		u32 t = now();
 		housekeeping(c);
-		if (next_action(c) != A_NONE)
+		a = next_action(c);
+		if (a != A_NONE)
 			break;
-		if (!drawn || t - drawn >= 5000) {
+		if (!drawn || t - drawn >= 5000 || warn_due(c)) {
 			u8 *fb = backbuf(c);
 			struct sys_time st;
 			const char *what = playing(c);
 			char line[48], *e;
-			s32 step = (s32)(t / 60000 % 8), x = step % 4 * 9, y = 6 + step / 2 * 12;
+			s32 step = (s32)(t / 60000 % 8), x = step % 4 * 3, y = 4 + step / 2 * 8;
 			drawn = t | 1;
 			fill(fb, 0, 0, W, H, C_BLACK);
+			if (warn_left(c) >= 0)
+				y = 28;                 /* under the sleep timer's warning */
 			now_clock(c, &st);
 			if (clock_ok(&st)) {
 				hhmm(line, &st);
-				text(fb, 6 + x, y, line, C_GREY, 4, 0);
+				text(fb, 3 + x, y, line, C_WHITE, 5, 0);
 				e = num(line, st.day, 1);
 				*e++ = ' ';
 				e = scat(e, months[st.month - 1]);
 				*e++ = ' ';
 				num(e, st.year, 4);
-				text(fb, 8 + x, y + 34, line, C_DIM, 1, 0);
-				y += 50;
+				text(fb, 5 + x, y + 41, line, C_WHITE, 1, 0);
+				y += 56;
 			} else if (!what) {
-				text(fb, 6 + x, y + 10, "TOOVII", C_DIM, 2, 0);
+				text(fb, 5 + x, y + 10, "TOOVII", C_WHITE, 2, 0);
 				y += 40;
 			}
 			if (what) {
 				scopy(line, what, 36);  /* two lines of it at most */
-				text(fb, 8 + x, y, c->s_paused ? "\x02" : "\x01", C_MARK, 1, 0);
-				wrap(fb, 18 + x, y, line, C_GREY, 18, 2);
+				text(fb, 5 + x, y, c->s_paused ? "\x02" : "\x01", C_MARK, 1, 0);
+				wrap(fb, 15 + x, y, line, C_WHITE, 18, 2);
 				y += 24;
 			}
-			if (c->sleep_end) {
-				e = scat(line, "SLEEP ");
-				e = num(e, (c->sleep_end - t + 59999) / 60000, 1);
-				scat(e, " MIN");
-				text(fb, 8 + x, y, line, C_DIM, 1, 0);
-			}
+			if (sleep_str(c, line))
+				text(fb, 5 + x, y, line, C_WHITE, 1, 0);
 			show(c);
 		}
 		nap();
@@ -2190,6 +2591,7 @@ static void saver(struct ctx *c)
 	c->k.kt = c->k.kh;              /* the rest of that key press is not for the screen behind */
 	c->bright = keep;
 	c->key_ms = now();
+	return a == A_VOLUP || a == A_VOLDN || a == A_MUTE ? a : A_NONE;
 }
 
 /* ---------- music ---------- */
@@ -2199,6 +2601,17 @@ static const char *track_name(struct ctx *c, s32 i) { return STR(c, EP(c, ep_vid
 static s32 album_mark(struct ctx *c, s32 i) { return c->s_kind == S_MUSIC && album_of(c, c->s_item) == i; }
 static s32 track_mark(struct ctx *c, s32 i) { return c->s_kind == S_MUSIC && c->s_item == ep_video(c, i); }
 
+/* The sleep timer's time left, at the right, just above a screen's bar. */
+static void draw_sleep(struct ctx *c, u8 *fb, s32 solid)
+{
+	char t[16];
+	if (!sleep_str(c, t))
+		return;
+	if (solid)
+		fill(fb, W - 8 - text_w(t, 1), H - 30, text_w(t, 1) + 8, 12, C_BAR);
+	text(fb, W - 4 - text_w(t, 1), H - 28, t, C_GREY, 1, 0);
+}
+
 static void draw_playing(struct ctx *c)
 {
 	u8 *fb = backbuf(c);
@@ -2207,9 +2620,10 @@ static void draw_playing(struct ctx *c)
 	fill(fb, 0, 0, W, H, C_BLACK);
 	y = wrap(0, 0, 0, album, 0, 19, 2) > 1 ? 23 : 13;
 	wrap(fb, 4, 3, album, C_ACCENT, 19, 2);
-	corner(c, fb, 3, c->s_item - c->sfirst[s], c->sfirst[s + 1] - c->sfirst[s], C_GREY);
+	corner(c, fb, 3, c->s_item - c->lb->sfirst[s], c->lb->sfirst[s + 1] - c->lb->sfirst[s], C_GREY);
 	fill(fb, 0, y, W, 1, C_DIM);
-	wrap(fb, 5, y + 10, STR(c, EP(c, c->s_item).name), C_WHITE, 25, 7);
+	wrap(fb, 5, y + 10, STR(c, EP(c, c->s_item).name), C_WHITE, 25, 6);
+	draw_sleep(c, fb, 0);
 	draw_bar(c, fb, (u32)music_sec(c) * 1000, music_total(c) * 1000, c->s_paused);
 	show(c);
 }
@@ -2233,9 +2647,6 @@ static void music_screen(struct ctx *c)
 		case A_OK:
 			music_pause(c);
 			break;
-		case A_MUTE:
-			knob(c, a);
-			break;
 		case A_LEFT:
 		case A_RIGHT:
 			if (c->afd && c->a_run && !c->a_end && !c->s_paused)
@@ -2244,14 +2655,14 @@ static void music_screen(struct ctx *c)
 		case A_UP:
 		case A_PREV:
 			/* past the first 3 s, "previous" starts this track again */
-			if (music_sec(c) > 3 || c->s_item == c->sfirst[album_of(c, c->s_item)])
+			if (music_sec(c) > 3 || c->s_item == c->lb->sfirst[album_of(c, c->s_item)])
 				music_play(c, c->s_item);
 			else
 				music_step(c, -1);
 			break;
 		case A_DOWN:
 		case A_NEXT:
-			if (c->s_item + 1 < c->sfirst[album_of(c, c->s_item) + 1])
+			if (c->s_item + 1 < c->lb->sfirst[album_of(c, c->s_item) + 1])
 				music_step(c, 1);
 			break;
 		case A_BACK:
@@ -2270,30 +2681,39 @@ static void music(struct ctx *c)
 	struct menu m;
 	s32 a, n, list = 0, redraw = 1;
 	u32 poll = now();
+	lib_use(c, L_MUSIC);
 	if (c->s_kind == S_MUSIC) {
 		/* straight to what is playing; Back from there is its album */
-		c->shw = album_of(c, c->s_item);
-		c->sel = c->s_item - c->sfirst[c->shw];
+		c->lb->shw = album_of(c, c->s_item);
+		c->lb->sel = c->s_item - c->lb->sfirst[c->lb->shw];
 		list = 1;
 		music_screen(c);
 	} else {
 		if (lib_wait(c, L_MUSIC) <= 0)
 			return;
+		if (c->m_keep && c->m_keep <= c->lb->nv) {
+			/* the track that was on when the videos took the music's place */
+			c->lb->shw = album_of(c, c->m_keep - 1);
+			c->lb->sel = c->m_keep - 1 - c->lb->sfirst[c->lb->shw];
+			c->lb->top = 0;
+			list = 1;
+		}
+		c->m_keep = 0;
 	}
 	zero(&m, sizeof m);
 	for (;;) {
-		if (c->lib_kind != L_MUSIC)
+		if (c->lb->kind != L_MUSIC)
 			return;
 		if (redraw) {
-			m.title = list ? show_name(c, c->shw) : "MUSIC";
-			m.n = list ? ep_count(c) : c->ns;
-			m.sel = list ? c->sel : c->shw;
-			m.top = list ? c->top : 0;
+			m.title = list ? show_name(c, c->lb->shw) : "MUSIC";
+			m.n = list ? ep_count(c) : c->lb->ns;
+			m.sel = list ? c->lb->sel : c->lb->shw;
+			m.top = list ? c->lb->top : 0;
 			m.name = list ? track_name : album_name;
 			m.mark = list ? track_mark : album_mark;
 			draw_menu(c, &m);
 			if (list)
-				c->top = m.top;
+				c->lb->top = m.top;
 			redraw = 0;
 		}
 		a = menu_wait(c, &redraw);
@@ -2311,15 +2731,15 @@ static void music(struct ctx *c)
 		if (!list) {
 			switch (a) {
 			case A_UP: case A_PREV:
-				c->shw = (c->shw + n - 1) % n;
+				c->lb->shw = (c->lb->shw + n - 1) % n;
 				break;
 			case A_DOWN: case A_NEXT:
-				c->shw = (c->shw + 1) % n;
+				c->lb->shw = (c->lb->shw + 1) % n;
 				break;
-			case A_OK: case A_MUTE: case A_RIGHT:
+			case A_OK: case A_RIGHT:
 				list = 1;
-				c->sel = 0;
-				c->top = 0;
+				c->lb->sel = 0;
+				c->lb->top = 0;
 				break;
 			case A_LEFT: case A_BACK:
 				return;
@@ -2327,19 +2747,21 @@ static void music(struct ctx *c)
 		} else {
 			switch (a) {
 			case A_UP: case A_PREV:
-				c->sel = (c->sel + n - 1) % n;
+				c->lb->sel = (c->lb->sel + n - 1) % n;
 				break;
 			case A_DOWN: case A_NEXT:
-				c->sel = (c->sel + 1) % n;
+				c->lb->sel = (c->lb->sel + 1) % n;
 				break;
-			case A_OK: case A_MUTE: case A_RIGHT:
-				if (!track_mark(c, c->sel)) {
+			case A_OK: case A_RIGHT:
+				if (!track_mark(c, c->lb->sel)) {
 					c->s_bad = 0;
-					music_play(c, ep_video(c, c->sel));
+					if (c->s_kind != S_MUSIC)
+						source_cap(c);      /* music after something else, or after nothing */
+					music_play(c, ep_video(c, c->lb->sel));
 				}
 				music_screen(c);
-				if (c->s_kind == S_MUSIC && album_of(c, c->s_item) == c->shw)
-					c->sel = c->s_item - c->sfirst[c->shw];
+				if (c->s_kind == S_MUSIC && album_of(c, c->s_item) == c->lb->shw)
+					c->lb->sel = c->s_item - c->lb->sfirst[c->lb->shw];
 				break;
 			case A_LEFT: case A_BACK:
 				list = 0;
@@ -2397,13 +2819,15 @@ static void sleep_sounds(struct ctx *c)
 		case A_DOWN: case A_NEXT:
 			m.sel = (m.sel + 1) % m.n;
 			break;
-		case A_OK: case A_MUTE: case A_RIGHT:
-			if (!m.sel)
+		case A_OK: case A_RIGHT:
+			if (!m.sel) {
 				sleep_set(c, (c->sleep_sel + 1) % (s32)sizeof sleep_min);
-			else if (sleep_mark(c, m.sel))
+			} else if (sleep_mark(c, m.sel)) {
 				snd_stop(c);
-			else
+			} else {
+				source_cap(c);          /* each sound is as loud as it was made */
 				noise_play(c, c->noise_id[m.sel - 1]);
+			}
 			break;
 		case A_LEFT: case A_BACK:
 			c->noise_sel = (u8)m.sel;
@@ -2415,66 +2839,131 @@ static void sleep_sounds(struct ctx *c)
 
 /* ---------- radio ---------- */
 
+/* The rows: the saved stations, "save" while the station that is on is not
+ * one of them, "scan", "off". */
+static s32 radio_extra(struct ctx *c) { return radio_find(c, c->fm_freq) < 0 && c->fm_n < FM_MAX; }
+
 static const char *radio_row(struct ctx *c, s32 i)
 {
-	if (i == c->fm_n)
+	char *e;
+	if (i < c->fm_n) {
+		freq_str(c->tmp, c->fm_pre[i]);
+		return c->tmp;
+	}
+	i -= c->fm_n;
+	if (!radio_extra(c))
+		i++;
+	if (i == 1)
 		return "SCAN FOR STATIONS";
-	if (i > c->fm_n)
+	if (i > 1)
 		return "RADIO OFF";
-	freq_str(c->tmp, c->fm_pre[i]);
+	e = scat(c->tmp, "SAVE ");
+	freq_str(e, c->fm_freq);
 	return c->tmp;
 }
 
 static s32 radio_mark(struct ctx *c, s32 i) { return i < c->fm_n && c->fm_pre[i] == c->fm_freq; }
 
-/* The frequency, large; how strong the station is; what press would do. */
+/* The frequency, large; how strong the station is; whether it is kept. */
 static s32 radio_head(struct ctx *c, u8 *fb, s32 y)
 {
-	char t[12];
+	char t[16];
 	s32 x, i, bars = FM_RSSI / 12;
 	fill(fb, 0, y, W, 1, C_DIM);
 	freq_str(t, c->fm_freq);
-	x = text(fb, 8, y + 8, t, C_WHITE, 3, 0);
-	text(fb, x + 2, y + 22, "MHZ", C_GREY, 1, 0);
+	x = text(fb, 8, y + 5, t, C_WHITE, 3, 0);
+	text(fb, x + 2, y + 19, "MHZ", C_GREY, 1, 0);
 	for (i = 0; i < 4; i++)
-		fill(fb, W - 30 + i * 6, y + 20 - i * 4, 4, 9 + i * 4, i < bars ? C_ACCENT : C_SEL);
-	text(fb, 8, y + 36, c->mute ? "MUTE" : radio_find(c, c->fm_freq) >= 0 ? "SAVED" :
-	     c->fm_unsaved ? "NO CARD: NOT KEPT" : "PRESS TO SAVE", c->mute ? C_ACCENT : C_GREY, 1, 0);
-	return y + 48;
+		fill(fb, W - 30 + i * 6, y + 17 - i * 4, 4, 9 + i * 4, i < bars ? C_ACCENT : C_SEL);
+	text(fb, 8, y + 30, c->fm_unsaved ? "NOT ON THE CARD" : radio_find(c, c->fm_freq) >= 0 ? "SAVED" : "NOT SAVED",
+	     C_GREY, 1, 0);
+	if (sleep_str(c, t))
+		text(fb, W - 5 - text_w(t, 1), y + 30, t, C_GREY, 1, 0);
+	return y + 41;
 }
 
-/* Every 100 kHz of the band; what the chip calls a station is kept. */
-static void radio_scan(struct ctx *c, struct menu *m)
+/*
+ * Every 100 kHz of the band; what the chip calls a station is kept. The
+ * stations found replace the saved ones only when the scan gets to the end
+ * of the band and has found some: stopped by a key, or with nothing found,
+ * the saved ones stay as they were.
+ */
+static void radio_scan(struct ctx *c)
 {
+	u16 keep[FM_MAX], back = c->fm_freq;
 	u32 f;
+	s32 i, kept = c->fm_n, done = 0;
+	char l1[24], l2[24], *e;
+	for (i = 0; i < kept; i++)
+		keep[i] = c->fm_pre[i];
 	c->fm_n = 0;
 	fm_mute(c->fm, 1);
-	for (f = FM_LOW; f <= FM_HIGH; f += 10) {
+	c->fm_muted = 1;
+	for (f = FM_LOW; !done; f += 10) {
 		housekeeping(c);
+		if (c->s_kind != S_RADIO)
+			return;                 /* the sleep timer is not this function's to outlive */
 		if (next_action(c) != A_NONE)
-			break;                  /* any key: enough */
-		c->fm_freq = (u16)f;
+			break;                  /* any key: stop, and nothing changes */
 		if (fm_set_fre(c->fm, (u16)f))
 			radio_add(c, f);
 		nap();
-		if (f % 50 == 0) {
-			m->n = c->fm_n + 2;
-			m->sel = c->fm_n;
-			draw_menu(c, m);
+		done = f >= FM_HIGH;
+		if (f % 50 == 0 || done) {
+			e = freq_str(l1, f);
+			scat(e, " MHZ");
+			e = num(l2, c->fm_n, 1);
+			scat(e, " FOUND. ANY KEY STOPS");
+			message(c, "SCANNING", l1, l2);
 		}
 	}
-	radio_save(c);
-	m->sel = 0;
-	radio_tune(c, c->fm_n ? c->fm_pre[0] : FM_LOW);
+	if (done && c->fm_n) {
+		radio_save(c);
+		back = c->fm_pre[0];
+	} else {
+		c->fm_n = (u8)kept;
+		for (i = 0; i < kept; i++)
+			c->fm_pre[i] = keep[i];
+		notice(c, done ? "NONE FOUND" : "STOPPED", "THE SAVED STATIONS", "ARE AS THEY WERE");
+	}
+	radio_tune(c, back);
 }
 
+/* Yes (1) or no to taking a saved station off the list. */
+static s32 radio_ask(struct ctx *c, u32 f)
+{
+	char l1[24], *e;
+	u32 t = now();
+	s32 a;
+	e = freq_str(l1, f);
+	scat(e, " MHZ");
+	message(c, "REMOVE?", l1, "PRESS: YES   OTHER: NO");
+	while (now() - t < 10000) {
+		housekeeping(c);
+		a = next_action(c);
+		if (a != A_NONE)
+			return a == A_OK;
+		nap();
+	}
+	return 0;
+}
+
+/*
+ * The radio. Up and down move through the rows, press on a saved station
+ * tunes to it, left and right tune by hand, press held on a saved station
+ * takes it off the list (after asking). Back leaves with the radio on, as
+ * music stays on; "RADIO OFF" is the row that stops it.
+ */
 static void radio(struct ctx *c)
 {
 	struct menu m;
-	s32 a, redraw = 1, i;
+	s32 a, redraw = 1, i, r;
 	radio_load(c);
-	if (c->s_kind != S_RADIO && !radio_on(c)) {
-		notice(c, "NO RADIO", "THE FM CHIP DID", "NOT ANSWER");
+	if (c->s_kind != S_RADIO && (r = radio_on(c)) <= 0) {
+		if (r)
+			notice(c, "NO RADIO", "ITS SOUND DID", "NOT START");
+		else
+			notice(c, "NO RADIO", "THE FM CHIP DID", "NOT ANSWER");
 		return;
 	}
 	zero(&m, sizeof m);
@@ -2485,49 +2974,49 @@ static void radio(struct ctx *c)
 	m.sel = c->fm_sel;
 	m.top = c->fm_top;
 	for (;;) {
-		m.n = c->fm_n + 2;
+		if (c->s_kind != S_RADIO)
+			return;
+		m.n = c->fm_n + 2 + radio_extra(c);
 		if (m.sel >= m.n)
 			m.sel = m.n - 1;
+		m.hint = m.sel < c->fm_n ? "PRESS: PLAY  HOLD: REMOVE" : "< > TUNE   BACK: STAYS ON";
 		if (redraw) {
 			draw_menu(c, &m);
 			redraw = 0;
 		}
 		a = menu_wait(c, &redraw);
+		i = m.sel - c->fm_n + !radio_extra(c);      /* 0 save, 1 scan, 2 off */
 		switch (a) {
 		case A_UP: case A_PREV:
 		case A_DOWN: case A_NEXT:
 			m.sel = (m.sel + (a == A_UP || a == A_PREV ? m.n - 1 : 1)) % m.n;
-			if (m.sel < c->fm_n)
-				radio_tune(c, c->fm_pre[m.sel]);
 			break;
 		case A_LEFT:
 		case A_RIGHT:
 			radio_tune(c, c->fm_freq + (a == A_LEFT ? -10 : 10));
 			break;
-		case A_MUTE:
-			knob(c, a);
+		case A_HOLD:
+			if (m.sel < c->fm_n && radio_ask(c, c->fm_pre[m.sel])) {
+				for (i = m.sel, c->fm_n--; i < c->fm_n; i++)
+					c->fm_pre[i] = c->fm_pre[i + 1];
+				radio_save(c);
+			}
+			redraw = 1;
 			break;
 		case A_OK:
-			if (m.sel == c->fm_n) {
-				radio_scan(c, &m);
-				break;
-			}
-			if (m.sel > c->fm_n) {
+			if (m.sel < c->fm_n) {
+				radio_tune(c, c->fm_pre[m.sel]);
+			} else if (i == 0) {
+				radio_add(c, c->fm_freq);
+				radio_save(c);
+				m.sel = radio_find(c, c->fm_freq);
+			} else if (i == 1) {
+				radio_scan(c);
+				m.sel = 0;
+			} else {
 				snd_stop(c);
 				return;
 			}
-			/* the station that is on: kept, or no longer kept */
-			i = radio_find(c, c->fm_freq);
-			if (i < 0) {
-				radio_add(c, c->fm_freq);
-				m.sel = radio_find(c, c->fm_freq);
-				if (m.sel < 0)
-					m.sel = 0;          /* thirty are kept: no room */
-			} else {
-				for (c->fm_n--; i < c->fm_n; i++)
-					c->fm_pre[i] = c->fm_pre[i + 1];
-			}
-			radio_save(c);
 			break;
 		case A_BACK:
 			c->fm_sel = (u8)m.sel;
@@ -2540,14 +3029,16 @@ static void radio(struct ctx *c)
 /* ---------- videos ---------- */
 
 /* Shows on a shelf (left/right), then a show's episodes (up/down). Up or
- * Back on the shelf is the way to the home menu. */
+ * Back on the shelf is the way to the home menu. Music, a sleep sound or the
+ * radio plays on until a video is started. */
 static void library(struct ctx *c)
 {
 	s32 a, n, list = 0, redraw = 1;
 	u32 poll = now();
-	c->sel = 0;
+	c->lb->sel = 0;
 	for (;;) {
-		if (c->lib_kind != L_VIDEO || c->nv <= 0)
+		lib_use(c, L_VIDEO);
+		if (c->lb->kind != L_VIDEO || c->lb->nv <= 0)
 			return;
 		if (redraw) {
 			if (list)
@@ -2572,18 +3063,18 @@ static void library(struct ctx *c)
 		if (!list) {
 			switch (a) {
 			case A_LEFT: case A_PREV:
-				c->shw = (c->shw + c->ns - 1) % c->ns;
+				c->lb->shw = (c->lb->shw + c->lb->ns - 1) % c->lb->ns;
 				break;
 			case A_RIGHT: case A_NEXT:
-				c->shw = (c->shw + 1) % c->ns;
+				c->lb->shw = (c->lb->shw + 1) % c->lb->ns;
 				break;
-			case A_OK: case A_MUTE:
+			case A_OK:
 				if (n == 1) {
 					play_from(c, 0);
 				} else {
 					list = 1;
-					c->sel = 0;
-					c->top = 0;
+					c->lb->sel = 0;
+					c->lb->top = 0;
 				}
 				break;
 			case A_UP: case A_BACK:
@@ -2592,13 +3083,13 @@ static void library(struct ctx *c)
 		} else {
 			switch (a) {
 			case A_UP: case A_PREV:
-				c->sel = (c->sel + n - 1) % n;
+				c->lb->sel = (c->lb->sel + n - 1) % n;
 				break;
 			case A_DOWN: case A_NEXT:
-				c->sel = (c->sel + 1) % n;
+				c->lb->sel = (c->lb->sel + 1) % n;
 				break;
-			case A_OK: case A_MUTE: case A_RIGHT:
-				play_from(c, c->sel);
+			case A_OK: case A_RIGHT:
+				play_from(c, c->lb->sel);
 				break;
 			case A_LEFT: case A_BACK:
 				list = 0;
@@ -2620,16 +3111,17 @@ static const char *const home_names[] = { "VIDEOS", "MUSIC", "RADIO", "SLEEP SOU
 static const char *home_row(struct ctx *c, s32 i) { (void)c; return home_names[i]; }
 static s32 home_mark(struct ctx *c, s32 i) { return i > 0 && c->s_kind == i; }
 
-/* The four things the speaker does. Returns the one chosen. */
+/* The four things the speaker does. Returns the one chosen. The corner has
+ * the sleep timer's time left and the clock, the last line what plays. */
 static s32 home(struct ctx *c)
 {
 	struct menu m;
 	struct sys_time st;
-	char clk[8], foot[40];
+	char top[24], foot[40], *e;
 	s32 a, redraw = 1;
 	u32 drawn = 0;
 	zero(&m, sizeof m);
-	m.title = "TOOVII";
+	m.title = c->open ? "TOOVII!" : "TOOVII";   /* "!": started again after a crash (the loader's ARG_OPEN) */
 	m.n = 4;
 	m.sel = c->home_sel;
 	m.name = home_row;
@@ -2638,9 +3130,15 @@ static s32 home(struct ctx *c)
 	for (;;) {
 		if (redraw || now() - drawn >= 5000) {
 			const char *what = playing(c);
-			now_clock(c, &st);
-			m.corner = clock_ok(&st) ? (hhmm(clk, &st), clk) : " ";
 			m.foot = what ? (scopy(foot, what, sizeof foot - 1), foot) : 0;
+			e = top;
+			*e = 0;
+			if (sleep_str(c, top))
+				e = top + slen(top);
+			now_clock(c, &st);
+			if (clock_ok(&st))
+				hhmm(e > top ? scat(e, "  ") : e, &st);
+			m.corner = top[0] ? top : " ";
 			draw_menu(c, &m);
 			drawn = now();
 			redraw = 0;
@@ -2653,7 +3151,7 @@ static s32 home(struct ctx *c)
 		case A_DOWN: case A_NEXT:
 			m.sel = (m.sel + 1) % 4;
 			break;
-		case A_OK: case A_MUTE: case A_RIGHT:
+		case A_OK: case A_RIGHT:
 			c->home_sel = (u8)m.sel;
 			return m.sel;
 		}
@@ -2678,7 +3176,6 @@ void player_main(void *arg)
 	struct ctx *c;
 	s32 n, sec;
 	u32 since, bl;
-	(void)arg;
 	/* First thing on screen, before any allocation can fail. */
 	fill(sb, 0, 0, W, H, C_BLACK);
 	center(sb, 40, "TOOVII", C_WHITE, 2);
@@ -2688,14 +3185,23 @@ void player_main(void *arg)
 		bl = 60;
 	c = zalloc(sizeof(struct ctx));
 	if (c) {
-		c->lib_size = LIB_BYTES;
-		c->lib = alloc(LIB_BYTES);
-		if (!c->lib) {
-			c->lib_size = LIB_SMALL;
-			c->lib = malloc(LIB_SMALL);
+		struct lib *v = &c->libs[0], *m = &c->libs[1];
+		c->lb = v;
+		v->size = m->size = LIB_BYTES;
+		v->blk = alloc(LIB_BYTES);
+		if (!v->blk) {
+			v->size = LIB_SMALL;
+			v->blk = malloc(LIB_SMALL);
+		}
+		/* a block each for the videos and the music; failing that they share one */
+		m->blk = v->size == LIB_BYTES ? alloc(LIB_BYTES) : 0;
+		if (!m->blk) {
+			m->blk = v->blk;
+			m->size = v->size;
+			c->one_lib = 1;
 		}
 	}
-	if (!c || !c->lib) {
+	if (!c || !c->libs[0].blk) {
 		imd_wait();
 		center(sb, 72, "OUT OF MEMORY", C_GREY, 1);
 		lcd_send(sb);
@@ -2703,10 +3209,15 @@ void player_main(void *arg)
 			nap();
 	}
 	c->k.magic = MAGIC;
+	c->open = (u32)(unsigned long)arg == ARG_OPEN;
 	c->bright = bl;
 	c->fb = sb;
 	c->dma = 1;             /* the splash above may still be sending */
 	c->a_end = 1;
+	c->warn = -1;
+	c->lvl = -1;
+	c->saved = -1;
+	c->ramp = VOL_MAX;
 	c->start_ms = now();
 	c->key_ms = c->start_ms;
 	c->house_ms = c->start_ms;

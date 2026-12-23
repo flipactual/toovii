@@ -56,36 +56,46 @@ has none or an older one), `--card` picks the card when more than one is in.
 
 ## Controls
 
-| Control | In the list | Playing |
+The knob is always the volume and its press is always mute. The joystick's
+press chooses. A long press of the other button switches off.
+
+| Control | Shelf and lists of videos | Video playing |
 | --- | --- | --- |
-| Turn the knob | move | volume |
-| Press the knob | play | pause / resume |
+| Turn the knob | volume | volume |
+| Press the knob | mute | mute |
 | Double / triple press the knob | next / previous | next / previous video |
-| Joystick up / down | move | previous / next video |
-| Joystick left / right | page up / play | back / forward 10 s |
-| Joystick press | play | pause / resume |
-| Other button | | back to the list |
+| Joystick up / down | move (up on the shelf: home) | previous / next video |
+| Joystick left / right | previous / next show; in a list: back / play | back / forward 10 s |
+| Joystick press | open / play | pause / resume |
+| Other button | back (on the shelf: home) | back to the list |
 | Long press | power off | power off |
 
 The bar at the bottom shows play/pause, time and volume; it appears for a
 moment after any control and stays while paused.
 
-Joystick up on the shelf of shows, or the other button there, opens the home
-menu: Videos, Music, Radio, Sleep sounds.
+Home: Videos, Music, Radio, Sleep sounds.
 
 | Control | Home and lists | Music playing | Sleep sounds | Radio |
 | --- | --- | --- | --- | --- |
-| Turn the knob | volume | volume | volume | volume |
-| Press the knob | open | mute | start / stop | mute |
-| Joystick up / down | move | previous / next track | move | saved stations |
-| Joystick left / right | back / open | back / forward 10 s | back | tune 0.1 MHz |
-| Joystick press | open | pause / resume | start / stop; first row: timer | save or drop the station; scan; off |
+| Joystick up / down | move | previous / next track | move | move |
+| Joystick left / right | back / open | back / forward about 9 s | back | tune 0.1 MHz |
+| Joystick press | open | pause / resume | start / stop; first row: timer | station: tune to it; other rows: save, scan, off |
+| Joystick press, held | | | | on a station: remove it (asks first) |
 | Other button | back | back (music goes on) | back (sound goes on) | home (radio goes on) |
-| Long press | power off | power off | power off | power off |
 
-The sleep timer (off, 15, 30, 60, 90 minutes) fades the sound out and
-switches the speaker off. After two minutes without a key, outside a video,
-the screen dims and shows the time; any key brings it back.
+Music, a sleep sound or the radio plays on in the menus and while you look
+through the videos; it stops when a video starts. Anything new you start is
+never louder than level 4, whatever the knob was at.
+
+The sleep timer (off, 15, 30, 60, 90 minutes) shows its time left on the
+screens. In its last minute the screen says so and the sound fades; any key
+then keeps the speaker on. Otherwise it switches off, also during a video.
+After two minutes without a key, outside a video, the screen dims and shows
+the time; the knob still works there, any other key only wakes the screen.
+
+If the screen says STOPPED / THE PLAYER CRASHED, the speaker restarted
+because of a fault and is waiting: press a key to try again, or hold the
+other button to switch off.
 
 ## Building and flashing
 
@@ -120,5 +130,6 @@ cc -DHOST -O1 -Wall -Wno-unused-function -o /tmp/toovii-host \
 The card folder needs the real `TOOVII.BIN` (the loader checks it) and a
 `VIDEOS` folder. `env NAME value` lines in a script set up the rest: `HOST_SD0`
 (a folder for the speaker's own storage), `HOST_FM` (stations), `HOST_NO_FM`,
-`HOST_RTC`, `HOST_READ_ONLY`, `HOST_WAV_DUMP`. The script lists keys, screenshots, card out/in and the end
+`HOST_RTC`, `HOST_READ_ONLY`, `HOST_WAV_DUMP`, `HOST_MP3_DUMP`, `HOST_W_KEEPS`,
+`HOST_ONE_SCAN`, `HOST_ONE_DHEAP`, `HOST_LINEIN_FAILS`, `HOST_RESET`. The script lists keys, screenshots, card out/in and the end
 time; see `player/host/host.c`.

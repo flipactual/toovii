@@ -1,12 +1,12 @@
-# 07 — Home menu, music, sleep sounds, radio, screensaver (v22)
+# 07 — Home menu, music, sleep sounds, radio, screensaver (v22, reviewed: v23)
 
 2026-12-23. Built and tested offline (player/host, `player-test/run-all.sh`).
-**Not yet run on the speaker.** Everything is in `TOOVII.BIN`; the loader in
-flash is byte-for-byte the v21 one (same `part-text.bin` and `part-r_main.bin`
-from a build of commit 8bef76c and of this one), so the device step is a card
-copy. `TOOVII.BIN` is 17 092 bytes of the 36 816 that fit; the player's task
-is Divoom's `ui` task, whose stack is 2048 words (task table entry at
-0x60b2abc), and the deepest new call chain adds a few hundred bytes.
+**Not yet run on the speaker**, which still runs p20 (all in flash). v23 is
+v22 after the first review round ("Review round 1" below, which is current
+wherever it and an older section differ). The loader changed in v23, so the
+device step is a flash write of the loader (`mkplayer.py`) plus a card copy.
+`TOOVII.BIN` is 20 772 bytes of the 36 816 that fit; the loader is 1542 +
+561 bytes of the 4038 + 852 it may use.
 
 Addresses are in stock v316086 (`app.bin`, address = file offset + 0x6000100).
 
@@ -15,41 +15,49 @@ Addresses are in stock v316086 (`app.bin`, address = file offset + 0x6000100).
 Power-on goes to the video shelf when the card has videos, as before, and to
 the home menu otherwise (no card needed for radio and sleep sounds).
 
-| Screen | Up / down | Left / right | Press (joystick or knob) | Other button |
+| Screen | Up / down | Left / right | Joystick press | Other button |
 | --- | --- | --- | --- | --- |
 | Video shelf | **up: home** | previous / next show | open / play | home |
 | Home | move | right: open | open | |
 | Music: albums, tracks | move | left: back, right: open | open / play | back |
-| Music: playing | previous / next track | back / forward 10 s | joystick: pause; knob: mute | back to the list (music goes on) |
+| Music: playing | previous / next track | back / forward about 9 s | pause | back to the list (music goes on) |
 | Sleep sounds | move | left: back | start / stop the sound; on the first row: timer off, 15, 30, 60, 90 min | back (sound goes on) |
-| Radio | move through saved stations (tunes) | down / up 0.1 MHz | joystick: save or drop this frequency, or the row's action (scan, off); knob: mute | home (radio goes on) |
+| Radio | move through the rows | down / up 0.1 MHz | on a station: tune to it; held: remove it (asks); on the other rows: save, scan, off | home (radio goes on) |
 
-The knob is the volume everywhere, a long press switches off everywhere.
-Home is "up from the shelf" (the shelf moves left and right, so up was free
-and the menu is drawn above it in the mind's eye) or the other button; in
-every list, left or the other button goes one level back. On the radio left
-and right tune, so only the other button leaves.
+The knob is the volume everywhere and its press is mute everywhere; it never
+chooses anything. A long press of the other button switches off everywhere.
+Home is "up from the shelf" or the other button; in every list, left or the
+other button goes one level back. On the radio left and right tune, so only
+the other button leaves, and the line at the bottom of the radio says so.
 
 One sound at a time: music, a sleep sound or the radio. It keeps playing in
-the menus (the home menu marks its row and names it at the bottom) and stops
-when a video starts. Music also stops when the videos are opened, because
-the library holds one folder tree at a time.
+the menus and while the videos are looked through (the home menu marks its
+row and names it at the bottom) and stops when a video starts.
 
-Sleep timer: over its last 16 s the level goes down one step a second, then
-the speaker **switches off** (GOODBYE, Divoom's own power-off). It is a
-battery speaker and the point is to fall asleep. The timer also ends a video.
+Sleep timer: its time left is on the home menu, the playing screens, the
+radio and the screensaver. In its last minute every screen (a video too)
+says "SLEEP: OFF IN n S / ANY KEY: STAY ON", the level goes evenly from
+where it is to 0, and then the speaker **switches off**. Any key in that
+minute, the knob included, cancels the timer and does nothing else; the
+level comes back up a step at a time.
 
 Screensaver: after 2 minutes without a key on any menu or sound screen the
-backlight goes to 10 % and the screen shows the time and date, what is
-playing and the sleep timer's minutes, moved to another place each minute.
-Any key brings the screen back and does nothing else. The time is only shown
-when the clock's year is 2024–2099; otherwise "TOOVII" or the playing title.
-A video (playing or paused) never dims.
+backlight goes to 10 % and the screen shows the time (white, 30 x 35 px
+digits), the date, what is playing and the sleep timer, moved to another
+place each minute. A turn or press of the knob wakes the screen and does
+what the knob does; any other key only wakes it. The time is only shown
+when the clock's year is 2024–2099. A video (playing or paused) never dims.
+Why 10 % and not more: it is for a dark room, white on black is all the
+contrast the panel has, and a brighter backlight lights the room. Whether
+10 % is readable is a speaker question; `SAVER_DIM` is the one number.
 
-Volume: unchanged rules. The start level is Divoom's saved one capped at 4;
-every decoder stream gets our own volume stage, opened at level 0 with a
-fade; switching sound sets the old stream to 0 first; the radio chip is muted
-while its stream opens and while it tunes.
+Volume: the start level is Divoom's saved one capped at 4. Every stream
+(music, noise, Divoom's sounds, the radio, a video's sound) starts with its
+stage at 0 and comes up one level every 40 ms; so does coming back from
+mute, pause and a cancelled sleep fade. A new thing to listen to (music
+after something else, a sleep sound, the radio) starts at no more than 4
+whatever the knob was at; the next track of an album and a video keep the
+knob's level. The old sound is taken to 0 before it is stopped.
 
 ## Music
 
@@ -76,7 +84,7 @@ music with "CAN'T PLAY".
 | `audio_decoder_get_play_time(dec+20)` | 0x6192726 | 0x619bc20, 0x60582be; returns seconds from decoder op +20 |
 | `audio_decoder_pause(dec+20)` then `audio_mixer_ch_pause(dec+188, 1)` | 0x619237a, 0x61962f0 | this decoder app's own wait handler, 0x6199a04 / 0x6199a12 |
 | `audio_mixer_ch_pause(dec+188, 0)` then `audio_decoder_start(dec+20)` | 0x61962f0, 0x6192392 | same handler, 0x61999d4 / 0x61999e2 |
-| decoder op +24 / +28 `(priv, seconds)` | via [dec+20+56], priv [dec+20+68] | `audio_decoder_forward` / `_rewind` 0x61923b8 / 0x61923ce do exactly this with 3 s; we pass 10. AAC has neither: the keys do nothing there |
+| `audio_decoder_forward` / `_rewind` `(dec+20)` | 0x61923b8 / 0x61923ce | 3 s through decoder op +24 / +28; called three times a press (v23). AAC has neither: the keys do nothing there |
 | total time | u32 at dec+48 | decoder.fmt.total_time; 0 when the decoder does not know: then only the elapsed time is shown |
 
 End of a track: the decoder posts event 9 to the task that started it;
@@ -92,19 +100,19 @@ Divoom's sounds are files in the speaker's own storage,
 
 - 27 MP3s, `Sleep_White_Noise.mp3` .. `Sleep_Bird_Chirping.mp3` and
   `Clock_Whale.mp3` .. `Clock_Forest.mp3` (table entries from 0x60d6a50).
-  Played as Divoom plays them: the decoder gets the path and reads the file
-  itself; our only additions are the volume stage and the "music" flag. At
-  the end it is started again (a short gap).
+  v23: read by the player and fed to the decoder as frames round and round
+  ("Review round 1"); one that does not parse is played as Divoom plays it,
+  by its path, and started again at its end (a short gap).
 - 8 raw PCM loops, `1_fengce.pcm` .. `8_song_bowl.pcm` (table 0x60c1018),
   which Divoom's mixer (`divoom_white_noise_ctrl_init` 0x60259f8) reads in
   1024-byte blocks and feeds to a 16 000 Hz, 1-channel PCM decoder
   (0x6025fe2). We wrap them as a WAV file that does not exist: 44 bytes of
   header, then 16 kHz 16-bit stereo made from the file as the decoder reads,
-  over and over, an hour long (then started again).
+  over and over, 1 GiB long (hours; then started again).
 
 The list shows only the files that open on this speaker. Three generated
 ones are always there: white, pink (Voss, 8 rows) and brown noise, 32 kHz,
-made in the same made-up WAV, about 16 dB below full scale before the volume
+made in the same made-up WAV, about 29 dB below full scale before the volume
 stage. The WAV decoder still needs a real file to open first: `TOOVII.BIN`
 on the card, or with no card one of the speaker's own sounds.
 
@@ -137,12 +145,14 @@ order:
    stage to the saved music level (0x6022448 -> 0x602219e, the
    `app_audio_set_volume` we already call with the knob's level). So the
    stream opens at the knob's level, not at full.
-7. 300 ms later `app_audio_set_volume(1, level)` again and `mute(dev, 0)`.
+7. v23: wait for that stage to exist, set it to 0, `mute(dev, 0)`, then up a
+   level every 40 ms ("Review round 1"; also the 192 MHz clock call and the
+   "radio on" byte, which v22 left out).
 
 Off: mute, `linein_dec_close` (0x605410e, callers 0x6054500, 0x6054a3c),
 chip close, amplifier back, power off. Tuning mutes the chip around
 `set_fre`. Scan steps 87.5–108.0 in 0.1 MHz and keeps what `set_fre` calls a
-station; any key stops it. The bars are the status byte >> 1 (RSSI by the
+station; any key stops it and leaves the saved stations as they were. The bars are the status byte >> 1 (RSSI by the
 chip's datasheet, not checked in the code).
 
 Stations are kept in `TOOVIIFM.TXT` at the top of the card: a frequency in
@@ -167,47 +177,199 @@ starts from 2020-01-01, which the year test rejects. 24-hour only.
 Brightness: `set_brightness` (0x6000f1a) has no lower limit; Divoom's menu
 uses 10–100, so the screensaver uses 10.
 
+## Review round 1 (v23)
+
+An independent review of v22 found 20 things. What was done, with the
+evidence; "the test stops on" means the stand-in for the stock firmware
+(player/host/host.c) ends the run when it sees that.
+
+### The loader and the PC limit
+
+What is proven: the limit registers are per core (`pc_limit1`, RAM
+0x136c96, writes low to 0xFFE224 + core * 0x800 and high to 0xFFE220 + core
+* 0x800; limit 0 and 2 likewise at 0xFFE21C/218 and 0xFFE22C/228). Stock
+gives them unaligned, link-dependent values ((4, 0x20000), (0x6000100,
+0x61AF5F0), (0x136340, 0x144340)); the SDK's `pc_rang_limit` takes linker
+symbols. Stock itself writes (0, 0x7FFFFFFF) to all three at 0x60017a0 and
+goes on running. So the registers take any bounds. They do trap (SDK
+debug.h; our v12–v14 PC exceptions on core 1). What cannot be proven
+offline is only that nothing else objects to code at 0x119BB0.
+
+Placing TOOVII.BIN inside 0x136340–0x144340 is not possible: the RAM code
+fills it exactly (0xE000 bytes copied from 0x61b70b8) and all of it is live.
+
+Chosen: keep the limit, lowered to 0x119B90 (a stray jump still traps), and
+make a failure unable to loop. `is_reset_source(n)` (0x6189614; the bits
+are filled by 0x6189316 from `main`, 0x6021114) tells how the chip came up;
+stock's own "abnormal reset" test at 0x61878e0 asks for 8 (watchdog) and 20
+(exception) together, 21 is an assert. After any of the three the loader
+does not run TOOVII.BIN: it shows "STOPPED / THE PLAYER CRASHED. / PRESS TO
+TRY AGAIN". A key then runs it once with range 1 opened to stock's own
+(0, 0x7FFFFFFF) (through `pc_limit1` on this core and by writing both cores'
+registers), and the home menu's title is "TOOVII!" so it can be seen that
+this happened. So: if the lowered limit is what fails, the first boot shows
+STOPPED after one reset, and one key press tells whether the open limit
+works. A long press on that screen switches off.
+Not proven: that a write to the other core's limit registers from this core
+takes effect (the SDK only ever writes its own), and that the reset-source
+bits are set after a PC-limit exception as they are after the others.
+Alternative, if the lowered limit fails on the speaker: `lim_hook` calls
+`pc_limit1(0, 0x7FFFFFFF)` always (one line, a flash write).
+
+### Sound
+
+- **Start level and ramp** (6): see Volume above. The test stops on any
+  stream that opens with its stage above 0, on any step up of more than one
+  level while heard ("LOUD STEP"), and on the radio being heard above the
+  level it was last heard at ("RADIO LOUD"). Generated noise is 12 dB lower
+  than v22 (about -29 dBFS RMS, `check-wav.py`). There is a table of trims
+  per source (`trim[]`, levels to take off); all are 0, because Divoom's
+  sound files are in the speaker's own storage and in no dump we have, so
+  they cannot be measured offline.
+- **Radio levels**: the stock handler makes the stage "music_linein" at full
+  and sets it to the saved music level before the stream starts (0x6058c3c).
+  The chip is muted through all of that; the player waits for the stage to
+  exist (`0x13f808(list at Divoom+512, "music_linein")`, stock caller
+  0x6026208), sets it to 0, unmutes the chip and ramps. While the radio is
+  on, levels are set with `0x13f7ac(list, "music", level, 0)` (what
+  `app_audio_set_volume` itself calls at 0x602232a: every stage whose name
+  starts with "music"), not with `app_audio_set_volume`, so a fade or a mute
+  is never what Divoom saves; the knob's level is saved when the radio stops.
+- **Radio start** (3): `0x602586e` (clk_set("sys", 192 MHz); every Divoom app
+  calls it on entry, 6 callers; boot leaves 48 MHz, 0x600065a) is now called
+  as stock does at 0x6054388. `0x615e8ba` only clears a key-disable flag
+  (byte 0x1073e8+3) of Divoom's key handling, which the player does not use;
+  `0x6053f3c` fills Divoom's own FM app state (Divoom+440), which only its
+  UI reads: neither is called. Found on the way and added: stock sets byte
+  Divoom+436 to 1 while the radio is on (0x6054374, cleared 0x6054a40); the
+  low-power check "fm" (0x6189f88 -> 0x6056398) reads it to keep the chip
+  awake.
+- **Pause** (5): stock marks a paused decoder with 0x100 at dec+420
+  (0x6199a1a) and clears it on resume (0x61999ca); its close (0x619907e)
+  does not look at the mark, so stopping a paused decoder is stock's own
+  path. The player keeps the mark the same way. The test stops when the
+  mark and the state differ at stop, or when resume is in the wrong order.
+- **Skip** (2): now `audio_decoder_forward` / `_rewind` themselves
+  (0x61923b8, 0x61923ce), three times a press. Each returns -22 and does
+  nothing when the codec has no such entry (AAC) or, for MP3, before the
+  first frame is found (byte priv+58 bit 0, 0x618b346); MP3 counts the
+  calls (priv+48, 0x618b368), so three make 9 s. The decoder block's
+  offsets are now the same macros in the test, which lays out a block of
+  the stock size with 32-bit stand-ins for pointers, so the offsets and
+  argument order execute. `linein_open` runs in the test too: the stand-in
+  checks every field of the 444-byte block against 0x60544e8..0x60545f4.
+- **Sleep sounds without a gap** (12): noise and the PCM sounds are one WAV
+  of 1 GiB (2.3 h at 32 kHz, 4.6 h at 16 kHz). Divoom's MP3s are fed through
+  the player's own read as their frames round and round (after an ID3v2 tag
+  and a Xing/Info frame, before an ID3v1 tag) as one 1 GiB stream. An MP3
+  that does not parse is played by its path as before and starts again with
+  a gap. Not proven: that the MP3 decoder is silent across the seam (the
+  first frames after it may lean on the bit reservoir of frames it did not
+  just read: a tick at most).
+- **Brown noise** (8): the integrator is clamped to ±32767.
+- **Voices** (7): `divoom_power_off` (0x60661fa, message 313 -> 0x602b4c2 ->
+  0x602938e -> the power-off app 0x6050e48) plays nothing. "poweroff.mp3"
+  (tone 9 of the table at 0x60d6a28) is played only at 0x60672e8, at 70 %,
+  reached from the flat-battery path (message 323 -> 0x606a1ea -> 0x6066fea)
+  in Divoom's own task, which still runs; it is skipped when byte
+  [Divoom+1004]+257 is 0 (0x60276b0). The player and the loader write 0
+  there every second (RAM only). The low-battery warning (0x6066fa8) only
+  dims and posts a notice to the UI that no longer runs; no caller plays
+  "lowpower.mp3". Not proven: that nothing writes the byte back between our
+  writes, and whether Divoom later saves that settings block (then its own
+  firmware, if ever restored, would have its voices off until set again).
+- **Sleep fade** (11): over the last 60 s, on the stage only. The test
+  checks levels N..0 for N = 1..4 and that Divoom's saved level is still N
+  at power-off.
+
+### Behaviour
+
+- **Scan** (9): into the list in memory, with the old one kept aside; the
+  file is written only when the scan reached 108.0 and found something.
+  Stopped or empty: "THE SAVED STATIONS ARE AS THEY WERE".
+- **Stations file** (4): always 256 bytes written from offset 0 (the rest
+  line ends) and read back; only the first 256 bytes are read, and only
+  lines that are a frequency of the band and nothing else. So it does not
+  matter whether "w+" empties a file that is there. Tested with a "w+" that
+  keeps the old bytes and with a file of garbage.
+- **Two libraries** (13): videos and music each have a 32 KB block and a
+  scan. `fscan` allocates per scan (0x615547e), but two scans open at once
+  were never tried on the speaker: if the second scan or block is refused,
+  the player lets the other library go (music then stops when the videos
+  are opened, and its track is the one marked when Music is opened again).
+- **Too much on the card**: more than 200 folders, or more names than fit
+  32 KB (about 500–600 files), are left out and the screen says so once
+  ("TOO MANY").
+- **Card out with music on**: the music library is polled each second;
+  three read errors in a row with the card gone no longer say "CAN'T PLAY".
+
+### The test program
+
+- The decoder now runs "at the same time": whenever the player is inside a
+  file-system call, the stand-in decoder may read through the player's ops
+  (guarded against re-entry). Nothing broke.
+- Stack: `tools/stackdepth.py player/out/player.dis stock.dis` adds frames
+  along the call graph, following calls into stock. Deepest path it can
+  follow from `player_main`: 2232 bytes of the 8192 (through `lib_load`,
+  whose frame is 472 bytes, into `linein_close`). The file system is called
+  through pointers, which it cannot follow; the deepest function anywhere in
+  the FAT code (0x6155700–0x615d000) needs at least 1588 bytes, which under
+  `lib_load` makes about 2.6 KB plus the card driver. A lower bound, with
+  more than half the stack to spare.
+- New tests: r4 (scan stopped), r4b (scan finds nothing), r5 (hold to
+  remove, yes / no / no answer), r6 (garbage file), r7 (card out during a
+  scan), r8 (stream does not start), z3-fade-1..4, z4 (key in the last
+  minute), v2 (timer runs out in a video), v3 (knob: mute in menus, on the
+  screensaver), h3 (paused, then next / another sound / card out), h4 (skip
+  past the end), h5–h7 (music over the shelf; one scan; one block), b1 (230
+  folders, 700 tracks), l-crash (loader after a crash). `checks.py` holds
+  what the logs and files must show.
+
 ## Offline evidence
 
-`player-test/run-all.sh` (all pass), sheets of screens in `player-test/`:
+`player-test/run-all.sh` (61 checks, all pass), sheets of screens in
+`player-test/`: `n-shelf.png`, `n-lists.png`, `n-loader.png` (with the
+STOPPED screen and "TOOVII!"), `n-home-music.png`, `n-music2.png`,
+`n-sleep.png`, `n-radio.png`, `n-radio2.png`.
 
-- `n-home-music.png`: h1 (shelf, home, albums, tracks in number order,
-  playing, skip, pause, volume, list with the mark, home naming the track,
-  auto-advance, screensaver with clock, wake without acting), h2 (AAC without
-  skip, WAV, a bad file passed over, three bad files, card out and in).
-- `n-sleep.png`: z1 (list, white noise, PCM, MP3 loop, timer, home,
-  screensaver with timer, fade and power-off at 15:00 after the timer was
-  set), z2 (no card: home, noise, "INSERT CARD").
-- `n-radio.png`: r1 (on, tune, scan finds the three test stations, saved to
-  the card file, save a fourth, mute), r2 (stations read back, a card that
-  cannot be written, a video stops the radio, long press with the radio on),
-  r3 (chip does not answer), v1 (screensaver without a clock; a paused video
-  never dims).
-- `check-wav.py` on what the test decoder was fed: white 0.0, pink -3.5,
-  brown -6.0 dB per octave, both channels equal, no clipping; the PCM wrap is
-  sample-exact over 3.6 loops.
+`check-wav.py` on what the test decoder was fed: white 0.0, pink -3.5, brown
+-6.0 dB per octave, 28–29 dB below full scale, both channels equal; the PCM
+wrap is sample-exact over 3.6 loops. The MP3 loop is byte-exact over 6 turns
+(`checks.py`, against the frames the fixture was made from).
 
 The test stand-ins refuse: two streams at once, a stream without a volume
-stage, pausing while audible, tuning or opening the radio stream unmuted,
-using the chip before power/bus/ID, power-off with sound still on.
+stage or opened above level 0, a step up of more than one level, pausing
+while audible, tuning or opening the radio stream unmuted, the radio heard
+above its last level, the chip used before power / bus / ID / clock / the
+"radio on" mark, a line-in block that differs from Divoom's, power-off with
+sound still on or with Divoom's voices on.
 
 ## Not proven without the speaker
 
-1. v21 itself (loader, folder scan) has still not run on the speaker.
-2. Which sleep sound files exist in the speaker's storage.
-3. The stock WAV decoder accepts our made-up header and a 1-hour length
-   (generated noise and the PCM sounds depend on it; the MP3 sounds do not).
-4. Any music format other than MP3; elapsed/total time values; that fast
-   forward/rewind with 10 s behaves like stock's 3 s.
-5. Pause/resume of this decoder app from our task (stock does it from its
+1. v21's loader and folder scan have still not run on the speaker; now also
+   the crash guard: the reset-source bits after a real crash, and the write
+   to the other core's limit registers.
+2. Which sleep sound files exist in the speaker's storage, and how loud
+   they are against the noise (the trims are 0).
+3. The stock WAV decoder accepts our made-up header and a 1 GiB length.
+4. The MP3 loop at its seam; that the decoder does not mind a 1 GiB "file".
+5. Any music format other than MP3; elapsed/total time values; how far
+   three forward/rewind calls really move.
+6. Pause/resume of this decoder app from our task (stock does it from its
    wait handler), and stopping it while paused.
-6. Opening `storage/sd0` files while a decoder has the same file open (only
-   when a PCM sound plays with no card in and it is the only sound file).
-7. Radio, all of it: that an RDA5807 is fitted and answers, PG00 is its
-   power, the line-in route (source 0x18) carries its sound, no thump when
-   the stream opens, the RSSI bits, reception and the antenna.
-8. Writing `TOOVIIFM.TXT` ("w+" on a name that does not exist yet).
-9. That the clock holds the right time (it does if Divoom's app ever set it
-   and the battery never went fully flat since).
-10. Backlight at 10 % is visible and not flickering.
-11. Sound level of the generated noise against a video at the same knob step.
+7. Two folder scans open at once (the fallback is there if not).
+8. Opening `storage/sd0` files while a decoder has the same file open.
+9. Radio, all of it: that an RDA5807 is fitted and answers, PG00 is its
+   power, the line-in route (source 0x18) carries its sound, that the stage
+   "music_linein" appears within the 2 s the player waits, no thump when the
+   stream opens (the stage is at the saved level for a moment with the chip
+   muted: silent only if the chip's mute is clean), the RSSI bits,
+   reception and the antenna.
+10. Writing `TOOVIIFM.TXT` at all (a new 8.3 name with "w+", as Divoom
+    writes songlist.txt).
+11. That the joystick's press sends a long-press event (type 1, as the
+    other keys of the same scanner do); if not, a station cannot be removed
+    on the speaker (it can still be edited on the Mac).
+12. The voice setting byte staying 0 (above).
+13. That the clock holds the right time; backlight at 10 % readable and not
+    flickering; text sizes on the real panel.

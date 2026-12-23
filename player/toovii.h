@@ -14,6 +14,8 @@ typedef unsigned char u8;
 typedef unsigned short u16;
 typedef unsigned int u32;
 typedef int s32;
+typedef signed char s8;
+typedef short s16;
 
 #ifdef HOST
 #include "host/host.h"
@@ -79,9 +81,6 @@ int dec_play_time(void *decoder);                 /* seconds; negative before it
 int dec_pause(void *decoder);
 int dec_start(void *decoder);
 void mix_ch_pause(void *ch, u32 pause);
-#define DEC_DECODER(d) ((void *)((d) + 20))
-#define DEC_MIX(d) ((void *)((d) + 188))
-#define DEC_TOTAL(d) (*(u32 *)((d) + 48))         /* decoder.fmt.total_time, seconds (0x618b65a) */
 /* The clock (0x6022da8): what was last set, kept by the chip's own power domain. */
 void rtc_now(void *sys_time);
 /* The FM chip's driver (rda5807, the one entry of the table at 0x6134fe0) and
@@ -99,6 +98,26 @@ void clock_add(u32 what);
 int dec_add_wait(void *task, void *wait);
 int out_channels(void);
 void linein_wait(void);                           /* 0x60588d8: the stock handler that builds the stream */
+/* Round 1 of review (findings/07, "Review round 1") */
+int is_reset_source(u32 index);                   /* 0x6189614: 1 when the last reset was of this kind */
+void app_clock_192(void);                         /* 0x602586e: what every Divoom app does on entry: "sys" to 192 MHz */
+int dec_forward(void *decoder);                   /* 0x61923b8: 3 s on, when the decoder can; -22 when it cannot */
+int dec_rewind(void *decoder);                    /* 0x61923ce: 3 s back */
+/* Divoom's named volume stages (RAM code): every stage whose name starts
+ * with this is set to the level, as app_audio_set_volume does at 0x602232a
+ * after it has stored the level for the next power-on (which this does not). */
+void dvol_set_named(void *list, const char *name, u32 level, u32 fade);  /* 0x13f7ac */
+void *dvol_find(void *list, const char *name);    /* 0x13f808: the stage of exactly this name, or 0 */
+#define DVOL_LIST (*(void **)(DIVOOM + 512))
+#define MUSIC_NAME ((const char *)0x60B7153)      /* "music", the string the stock call passes */
+#define LINEIN_NAME ((const char *)0x60B87CE)     /* "music_linein", the name the radio's stage is given (0x6058bc4) */
+#define FM_ON (DIVOOM[436])                       /* 1 while the radio is on (0x605437a): keeps the chip from sleeping (0x6056398) */
+/* Divoom's voices ("poweroff.mp3" when the battery is flat, 0x60672e8) are
+ * skipped when this setting is 0 (0x60276b0, 0x60672ec). */
+#define VOICE_CFG (*(u8 **)(DIVOOM + 1004))
+/* A pointer inside a stock block. */
+#define PSET(addr, v) (*(void **)(addr) = (void *)(v))
+#define PGET(addr) (*(void **)(addr))
 #define DIVOOM ((u8 *)0x124F70)
 #define LINEIN_DEC (*(u8 **)(DIVOOM + 544))
 #define FM_BAND (*(u32 *)(DIVOOM + 444))          /* 0: 87-108 MHz (0x6000af4) */
@@ -120,18 +139,26 @@ void linein_wait(void);                           /* 0x60588d8: the stock handle
 /* Backlight level set_brightness last applied (percent). */
 #define BL_LEVEL (*(volatile u32 *)(0x10B100 + 32))
 #define IDLE_STATE (*(u32 **)(0x124F70 + 736))
-/* struct audio_dec_file_app_hdl and struct audio_dec_app_hdl, as the stock code lays them out */
-#define DECP u8 *
-#define FD_DEC(fd) (((u8 **)(fd))[0])
-#define FD_FLAG(fd) (((u32 *)(fd))[2])
-#define FD_FILE(fd) (((void **)(fd))[3])
-#define DEC_TYPE(d) (*(u32 *)((d) + 432))
-#define DEC_EVT(d) (*(void **)((d) + 452))
-#define DEC_HDL(d) (*(void **)((d) + 496))
-#define DEC_OPS(d) (*(const void **)((d) + 500))
-
 #define BIN_ENTRY(h) (CODE_BASE + sizeof(struct bin_hdr) + (h)->entry)
 #endif
+
+/*
+ * struct audio_dec_file_app_hdl (fd) and struct audio_dec_app_hdl (d), as the
+ * stock code lays them out. The offline test uses these same offsets on
+ * blocks of its own, with 32-bit stand-ins for the pointers (PSET, PGET).
+ */
+#define DECP u8 *
+#define FD_DEC(fd) ((u8 *)PGET(fd))
+#define FD_FLAG(fd) (*(u32 *)((u8 *)(fd) + 8))
+#define DEC_DECODER(d) ((void *)((d) + 20))       /* the stock decoder object */
+#define DEC_TOTAL(d) (*(u32 *)((d) + 48))         /* decoder.fmt.total_time, seconds (0x618b65a) */
+#define DEC_MIX(d) ((void *)((d) + 188))
+#define DEC_STATE(d) (*(u32 *)((d) + 420))        /* 0x100: paused by the app (0x6199a1a, 0x61999ca) */
+#define DEC_TYPE(d) (*(u32 *)((d) + 432))
+#define DEC_EVT(d) ((d) + 452)                    /* pointers: PSET */
+#define DEC_HDL(d) ((d) + 496)
+#define DEC_OPS(d) ((d) + 500)
+#define VOICE_PCT 257
 
 #define BIN_BASE 0x119B90                         /* CODE_BASE on the speaker */
 #define CODE_MAX 0x8FF0                           /* CODE_BASE .. SCRATCH */
@@ -142,6 +169,9 @@ void linein_wait(void);                           /* 0x60588d8: the stock handle
 #define BIN_PATH "storage/sd1/C/TOOVII.BIN"
 #define BIN_MAGIC 0x4E425654                      /* "TVBN" */
 #define BIN_ABI 1
+/* What the loader hands the player: 0, or this when it runs it again after a
+ * crash, with the limit on where code may run taken off. */
+#define ARG_OPEN 0x4F50454E                       /* "OPEN" */
 struct bin_hdr {
 	u32 magic;
 	u32 abi;
@@ -226,7 +256,7 @@ static s32 text(u8 *fb, s32 x, s32 y, const char *s, u16 col, s32 sc, s32 n)
 		if (ch >= 4 && ch < 32)
 			ch = ' ';
 		if (ch >= 32)
-			ch = ch >= 127 ? 4 : ch >= 123 ? ch - 54 : ch - 28;      /* 0..3, 32..96, 123..126 */
+			ch = ch > 127 ? 4 : ch >= 123 ? ch - 54 : ch - 28;       /* 0..3, 32..96, 123..127 */
 		g = font5x7 + ch * 5;
 		for (cx = 0; cx < 5; cx++)
 			for (cy = 0; cy < 7; cy++)
@@ -248,6 +278,15 @@ static u32 slen(const char *s)
 }
 
 static s32 text_w(const char *s, s32 sc) { return (s32)slen(s) * 6 * sc - sc; }
+
+/* A name on one line of at most n characters: one that is longer ends in "...". */
+static s32 text_cut(u8 *fb, s32 x, s32 y, const char *s, u16 col, s32 sc, s32 n)
+{
+	if ((s32)slen(s) <= n)
+		return text(fb, x, y, s, col, sc, n);
+	x = text(fb, x, y, s, col, sc, n - 1);
+	return text(fb, x, y, "\x7f", col, sc, 1);
+}
 
 static void center(u8 *fb, s32 y, const char *s, u16 col, s32 sc)
 {

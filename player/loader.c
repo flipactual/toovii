@@ -46,6 +46,38 @@ void lim_hook(u32 low, u32 high)
 	(void)low;
 	pc_limit1((u32)CODE_BASE, high);
 }
+
+/*
+ * The last reset was the watchdog's, an exception's or an assert's: the
+ * three kinds stock itself counts as a crash (0x61878e0 asks for 8 and 20;
+ * 21 is the assert). The reasons are read once at start-up (0x6189316, from
+ * main at 0x6021114), long before this task runs.
+ */
+static s32 crashed(void)
+{
+	return is_reset_source(8) || is_reset_source(20) || is_reset_source(21);
+}
+
+/*
+ * Takes the limit off: the pair stock itself writes to all three ranges
+ * before it hands over to an update (0x60017a0: 0 and 0x7FFFFFFF). pc_limit1
+ * writes this core's registers (0xFFE224 and 0xFFE220 + 0x800 * core,
+ * 0x136c96); the other core's are written straight.
+ */
+static void lim_open(void)
+{
+	u32 n;
+	pc_limit1(0, 0x7FFFFFFF);
+	for (n = 0; n < 2; n++) {
+		*(volatile u32 *)(0xFFE224 + n * 0x800) = 0;
+		*(volatile u32 *)(0xFFE220 + n * 0x800) = 0x7FFFFFFF;
+	}
+}
+#else
+s32 host_crashed(void);
+void host_lim_open(void);
+#define crashed host_crashed
+#define lim_open host_lim_open
 #endif
 
 static void say(const char *big, const char *l1, const char *l2)
@@ -63,7 +95,8 @@ static void say(const char *big, const char *l1, const char *l2)
 }
 
 /* What the screen task must keep doing while it waits: see housekeeping in
- * player.c. Returns 1 when a button was held to switch off. */
+ * player.c. Returns 1 when a button was held to switch off, 2 when a key was
+ * pressed. */
 static s32 idle(struct keyq *k, u32 bright, u32 ticks)
 {
 	u32 msg[32];
@@ -76,11 +109,17 @@ static s32 idle(struct keyq *k, u32 bright, u32 ticks)
 			backlight_on();
 			set_brightness(bright);
 		}
+		/* no "poweroff.mp3" from Divoom's task when the battery is flat
+		 * (0x60672ec; see housekeeping in player.c) */
+		if (VOICE_CFG)
+			VOICE_CFG[VOICE_PCT] = 0;
 		while (k->kt != k->kh) {
 			u32 q = k->kq[k->kt];
 			k->kt = (k->kt + 1) & 15;
 			if (q >> 16 == K_IO && ((q >> 8) & 0xff) == E_LONG)
 				off = 1;
+			else if (!off && ((q >> 8) & 0xff) == E_CLICK)
+				off = 2;
 		}
 		os_time_dly(1);
 	}
@@ -120,7 +159,7 @@ void loader_main(void *arg)
 	struct keyq k;
 	struct bin_hdr h;
 	u32 bl, t0, i;
-	s32 r, shown = 0;
+	s32 r, shown = 0, held;
 	for (i = 0; i < sizeof k; i++)
 		((u8 *)&k)[i] = 0;
 	/* Divoom's display code, now switched off, used to set the backlight
@@ -138,8 +177,29 @@ void loader_main(void *arg)
 	CTX_SLOT = &k;
 	power_on_pic_over();    /* let Divoom's main task finish booting */
 	t0 = timer_get_ms();
+	/*
+	 * After a crash the player is not started again by itself: a player
+	 * that cannot run would otherwise reset the speaker for ever. A press
+	 * tries once more, with the limit on where code may run taken off, in
+	 * case that limit is what stopped it.
+	 */
+	held = crashed();
 	for (;;) {
 		r = load(&h);
+		if (r > 0 && held) {
+			if (shown != 2)
+				say("STOPPED", "THE PLAYER CRASHED.", "PRESS TO TRY AGAIN");
+			shown = 2;
+			r = idle(&k, bl, 20);
+			if (r == 1 && timer_get_ms() - t0 > 5000)
+				goto off;
+			if (r == 2) {
+				held = 0;
+				arg = (void *)ARG_OPEN;
+				lim_open();
+			}
+			continue;
+		}
 		if (r > 0) {
 			void (*run)(void *) = (void (*)(void *))BIN_ENTRY(&h);
 			CTX_SLOT = 0;
@@ -152,7 +212,7 @@ void loader_main(void *arg)
 			/* until that card is taken out */
 			do {
 				void *f;
-				if (idle(&k, bl, 50) && timer_get_ms() - t0 > 5000)
+				if (idle(&k, bl, 50) == 1 && timer_get_ms() - t0 > 5000)
 					goto off;
 				f = fopen(BIN_PATH, "r");
 				if (!f)
@@ -165,7 +225,7 @@ void loader_main(void *arg)
 			say("INSERT CARD", "NO TOOVII.BIN FOUND", "PUT IT ON THE CARD");
 			shown = 1;
 		}
-		if (idle(&k, bl, 50) && timer_get_ms() - t0 > 5000)
+		if (idle(&k, bl, 50) == 1 && timer_get_ms() - t0 > 5000)
 			goto off;
 	}
 off:
