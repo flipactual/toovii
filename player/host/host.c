@@ -106,6 +106,8 @@ struct fdec { u32 dec; u32 pad; u32 flag; u32 pad2; FILE *file; struct dvol *sta
 static struct fdec *active;
 static u32 heard(void);
 static int in_audio;
+static u32 video_level;         /* the level a video's sound was last heard at */
+static int is_video;            /* the decoder that runs is a video's */
 int player_key(void *e);
 void loader_main(void *arg);
 void player_main(void *arg);
@@ -145,9 +147,12 @@ static const char *map(const char *path)
 	return buf;
 }
 
+int bin_opens;
 void *h_fopen(const char *path, const char *mode)
 {
 	const char *m = map(path);
+	if (!strcmp(path, "storage/sd1/C/TOOVII.BIN"))
+		bin_opens++;
 	now_us += 3000;
 	if (strcmp(mode, "r") && strcmp(mode, "w+")) {
 		printf("BAD OPEN MODE\n");
@@ -340,6 +345,7 @@ void fscan_release(void *p)
 	scans--;
 }
 
+static void scan_busy(void *fs);
 void *fselect(void *p, int mode, int arg)
 {
 	struct hscan *fs = scan_check(p, "fselect");
@@ -351,6 +357,7 @@ void *fselect(void *p, int mode, int arg)
 		exit(1);
 	}
 	now_us += 2000;
+	scan_busy(fs);
 	decoder_runs();
 	if (ejected || arg < 1 || arg > fs->count)
 		return 0;
@@ -727,6 +734,8 @@ int dvol_set(void *p, u32 channels, u32 level)
 		exit(1);
 	}
 	d->level = level;
+	if (active && active->stage == d && is_video)
+		video_level = level;
 	printf("stage level %u gain %u t=%llu\n", d->level, d->cfg.gains[d->level], now_us / 1000);
 	return 0;
 }
@@ -791,6 +800,26 @@ static int s_read(void *f, void *buf, u32 len) { return (int)fread(buf, 1, len, 
 static int s_seek(void *f, int off, int orig) { return fseek(f, off, orig); }
 static int s_len(void *f) { return h_flen(f); }
 static const struct ops stock_ops = { s_read, s_seek, s_len };
+
+/* The decoder reads, in its own task, through a file the player opened from
+ * a folder scan: the player's task leaves that scan alone meanwhile. */
+static void scan_busy(void *fs)
+{
+	struct ops *o;
+	FILE *df;
+	int i;
+	if (!active || in_audio)
+		return;
+	o = (struct ops *)dptr(FDEC(active), D_OPS);
+	if (o == &stock_ops)
+		return;
+	df = ((struct ahead *)dptr(FDEC(active), D_HDL))->f;
+	for (i = 0; i < 16; i++)
+		if (df && hopen[i].f == df && hopen[i].fs == fs) {
+			printf("SCAN BUSY: used while the decoder reads through it\n");
+			exit(1);
+		}
+}
 
 void *file_app_create(const char *name, u8 mix)
 {
@@ -875,10 +904,15 @@ int file_app_open(void *p)
 		printf("NO VOLUME STAGE\n");
 		exit(1);
 	}
-	if (fd->stage->level) {
+	/* Every sound starts with its stage at 0, but a video's after a skip
+	 * or a pause: that may go on at no more than a video was last heard at. */
+	if (fd->stage->level > (video ? video_level : 0)) {
 		printf("LOUD START: level %u\n", fd->stage->level);
 		exit(1);
 	}
+	if (!video)
+		video_level = 0;
+	is_video = video;
 	evt(fd, 5, 0);
 	active = fd;
 	a_start = a_last_tick = now_us;
@@ -1119,7 +1153,7 @@ u8 *host_linein, host_dec_task[16], host_fm_on, *host_voice_cfg;
 static int list_head;
 void *host_dvol_list = &list_head;
 static int fm_pwr, fm_bus, fm_id, fm_on, fm_muted = 1, fm_freq, fm_heard, clk192;
-static unsigned long long linein_due;
+static unsigned long long linein_due, linein_set;
 static int fm_station(int f)
 {
 	const char *s = getenv("HOST_FM");
@@ -1259,6 +1293,15 @@ int dec_add_wait(void *task, void *wait)
 }
 static void linein_handler(void)
 {
+	if (linein_set && now_us >= linein_set) {
+		/* app_audio_state_switch(1, 16): the saved music level, whatever
+		 * the stage was set to since. Fatal if the radio is heard by now. */
+		linein_set = 0;
+		if (fm_linein) {
+			printf("linein level set by its handler t=%llu\n", now_us / 1000);
+			fm_set_level(volume, "the stock handler");
+		}
+	}
 	if (!linein_due || now_us < linein_due)
 		return;
 	linein_due = 0;
@@ -1274,15 +1317,15 @@ static void linein_handler(void)
 	}
 	fm_linein = 1;
 	fm_level = 16;
+	video_level = 0;
 	fm_audible();               /* at full level: fatal if the chip is not muted */
-	fm_level = volume;
 	printf("linein open t=%llu level=%d\n", now_us / 1000, fm_level);
-	fm_audible();
+	linein_set = now_us + 60000;    /* the rest of the handler has not run yet */
 }
 void linein_close(void)
 {
 	fm_need(host_linein && (!fm_on || fm_muted), "stream closed unmuted");
-	linein_due = 0;
+	linein_due = linein_set = 0;
 	fm_linein = 0;
 	free(host_linein);
 	host_linein = 0;
@@ -1310,7 +1353,7 @@ void divoom_power_off(void)
 		printf("POWER OFF WITH DIVOOM'S VOICES ON\n");
 		exit(1);
 	}
-	printf("power off t=%llu kept volume=%d\n", now_us / 1000, volume);
+	printf("power off t=%llu kept volume=%d bin opens=%d\n", now_us / 1000, volume, bin_opens);
 	exit(0);
 }
 void soft_poweroff(u32 a) { exit(0); }

@@ -1,12 +1,13 @@
-# 07 — Home menu, music, sleep sounds, radio, screensaver (v22, reviewed: v23)
+# 07 — Home menu, music, sleep sounds, radio, screensaver (v22, reviewed: v24)
 
 2026-12-23. Built and tested offline (player/host, `player-test/run-all.sh`).
 **Not yet run on the speaker**, which still runs p20 (all in flash). v23 is
-v22 after the first review round ("Review round 1" below, which is current
-wherever it and an older section differ). The loader changed in v23, so the
-device step is a flash write of the loader (`mkplayer.py`) plus a card copy.
-`TOOVII.BIN` is 20 772 bytes of the 36 816 that fit; the loader is 1542 +
-561 bytes of the 4038 + 852 it may use.
+v22 after the first review round and v24 after the second ("Review round 1"
+and "2" below; the later is current wherever sections differ). The loader
+changed, so the device step is a flash write of the loader (`mkplayer.py`,
+image in `toovii-build/v24/`) plus a card copy.
+`TOOVII.BIN` is 21 476 bytes of the 36 816 that fit; the loader is 1584 +
+613 bytes of the 4038 + 852 it may use.
 
 Addresses are in stock v316086 (`app.bin`, address = file offset + 0x6000100).
 
@@ -22,7 +23,7 @@ the home menu otherwise (no card needed for radio and sleep sounds).
 | Music: albums, tracks | move | left: back, right: open | open / play | back |
 | Music: playing | previous / next track | back / forward about 9 s | pause | back to the list (music goes on) |
 | Sleep sounds | move | left: back | start / stop the sound; on the first row: timer off, 15, 30, 60, 90 min | back (sound goes on) |
-| Radio | move through the rows | down / up 0.1 MHz | on a station: tune to it; held: remove it (asks); on the other rows: save, scan, off | home (radio goes on) |
+| Radio | move through the rows ("RADIO OFF" is the first) | down / up 0.1 MHz | on a station: tune to it; held: remove it (asks); on the other rows: off, save, scan | home (radio goes on) |
 
 The knob is the volume everywhere and its press is mute everywhere; it never
 chooses anything. A long press of the other button switches off everywhere.
@@ -36,10 +37,10 @@ row and names it at the bottom) and stops when a video starts.
 
 Sleep timer: its time left is on the home menu, the playing screens, the
 radio and the screensaver. In its last minute every screen (a video too)
-says "SLEEP: OFF IN n S / ANY KEY: STAY ON", the level goes evenly from
-where it is to 0, and then the speaker **switches off**. Any key in that
-minute, the knob included, cancels the timer and does nothing else; the
-level comes back up a step at a time.
+says "SLEEP: OFF IN n S / PRESS A KEY TO STAY ON", the level goes evenly
+from where it is to 0, and then the speaker **switches off**. A key in that
+minute cancels the timer and does nothing else, and the level comes back up
+a step at a time; a turn of the knob is only the volume.
 
 Screensaver: after 2 minutes without a key on any menu or sound screen the
 backlight goes to 10 % and the screen shows the time (white, 30 x 35 px
@@ -54,10 +55,11 @@ contrast the panel has, and a brighter backlight lights the room. Whether
 Volume: the start level is Divoom's saved one capped at 4. Every stream
 (music, noise, Divoom's sounds, the radio, a video's sound) starts with its
 stage at 0 and comes up one level every 40 ms; so does coming back from
-mute, pause and a cancelled sleep fade. A new thing to listen to (music
-after something else, a sleep sound, the radio) starts at no more than 4
-whatever the knob was at; the next track of an album and a video keep the
-knob's level. The old sound is taken to 0 before it is stopped.
+mute, pause and a cancelled sleep fade (a skip inside a video goes on at
+the level it was at). A new thing to listen to (music after something else,
+a sleep sound, the radio, a video after any of them) starts at no more than
+4 whatever the knob was at; the next track of an album and the next episode
+keep the knob's level. The old sound is taken to 0 before it is stopped.
 
 ## Music
 
@@ -209,7 +211,8 @@ TRY AGAIN". A key then runs it once with range 1 opened to stock's own
 registers), and the home menu's title is "TOOVII!" so it can be seen that
 this happened. So: if the lowered limit is what fails, the first boot shows
 STOPPED after one reset, and one key press tells whether the open limit
-works. A long press on that screen switches off.
+works. A long press on that screen switches off. (See round 2 for the first
+boot after a flash write.)
 Not proven: that a write to the other core's limit registers from this core
 takes effect (the SDK only ever writes its own), and that the reset-source
 bits are set after a PC-limit exception as they are after the others.
@@ -236,8 +239,8 @@ Alternative, if the lowered limit fails on the speaker: `lim_hook` calls
   starts with "music"), not with `app_audio_set_volume`, so a fade or a mute
   is never what Divoom saves; the knob's level is saved when the radio stops.
 - **Radio start** (3): `0x602586e` (clk_set("sys", 192 MHz); every Divoom app
-  calls it on entry, 6 callers; boot leaves 48 MHz, 0x600065a) is now called
-  as stock does at 0x6054388. `0x615e8ba` only clears a key-disable flag
+  calls it on entry, 6 callers) is now called as stock does at 0x6054388
+  (boot has already set 192 MHz: round 2). `0x615e8ba` only clears a key-disable flag
   (byte 0x1073e8+3) of Divoom's key handling, which the player does not use;
   `0x6053f3c` fills Divoom's own FM app state (Divoom+440), which only its
   UI reads: neither is called. Found on the way and added: stock sets byte
@@ -273,11 +276,10 @@ Alternative, if the lowered limit fails on the speaker: `lim_hook` calls
   reached from the flat-battery path (message 323 -> 0x606a1ea -> 0x6066fea)
   in Divoom's own task, which still runs; it is skipped when byte
   [Divoom+1004]+257 is 0 (0x60276b0). The player and the loader write 0
-  there every second (RAM only). The low-battery warning (0x6066fa8) only
-  dims and posts a notice to the UI that no longer runs; no caller plays
-  "lowpower.mp3". Not proven: that nothing writes the byte back between our
-  writes, and whether Divoom later saves that settings block (then its own
-  firmware, if ever restored, would have its voices off until set again).
+  there every second. The low-battery warning (0x6066fa8) only dims and
+  posts a notice to the UI that no longer runs; no caller plays
+  "lowpower.mp3". The byte is saved with Divoom's settings at power-off
+  (round 2). Not proven: that nothing writes it back between our writes.
 - **Sleep fade** (11): over the last 60 s, on the stage only. The test
   checks levels N..0 for N = 1..4 and that Divoom's saved level is still N
   at power-off.
@@ -310,7 +312,7 @@ Alternative, if the lowered limit fails on the speaker: `lim_hook` calls
   (guarded against re-entry). Nothing broke.
 - Stack: `tools/stackdepth.py player/out/player.dis stock.dis` adds frames
   along the call graph, following calls into stock. Deepest path it can
-  follow from `player_main`: 2232 bytes of the 8192 (through `lib_load`,
+  follow from `player_main`: 2264 bytes of the 8192 (through `lib_load`,
   whose frame is 472 bytes, into `linein_close`). The file system is called
   through pointers, which it cannot follow; the deepest function anywhere in
   the FAT code (0x6155700–0x615d000) needs at least 1588 bytes, which under
@@ -325,9 +327,80 @@ Alternative, if the lowered limit fails on the speaker: `lim_hook` calls
   folders, 700 tracks), l-crash (loader after a crash). `checks.py` holds
   what the logs and files must show.
 
+## Review round 2 (v24)
+
+Thirteen more things from the second review; where this differs from round 1
+above, this is current.
+
+- **A video is a new source too.** `play()` applies the cap (never above 4)
+  whenever the last thing started was not a video, and ramps from 0. The
+  next episode keeps the knob's level. Test v4 (the reviewer's t5: noise,
+  knob to 10, video).
+- **Skip and resume in a video.** A skip opens a new decoder stream; it now
+  goes on at the level that was just heard instead of ramping from 0 again.
+  No pop is expected because every stage is opened at 0 with the stock
+  stage's own fade (`dvol_cfg`: fade on, 5 points, step 10) and only then
+  given its level, which is how p10–p20 behaved on the speaker. Resume from
+  pause ramps from 0 (the knob may have moved meanwhile, and nothing is
+  waiting on it). The test stops on a video stream that opens above the
+  level a video was last heard at.
+- **Flash image.** `mkplayer.py` refuses a base dump, and so an output,
+  longer than 0x1D0000 bytes (the code area): the settings behind it are
+  never in an image. The v24 image is made from `stock-flash-0x000000.bin`
+  (1 900 544 bytes) and is in `toovii-build/v24/` with its SHA-1.
+- **Voice setting.** Byte 257 of the settings block is written to
+  `sys_config.cfg` with the rest at power-off (0x604fc9a). So the 0 the
+  player keeps there is saved: Divoom's spoken prompts stay off, also under
+  Divoom's own firmware if it is ever put back, until switched on again in
+  its app. Only that byte is touched; the flat-battery power-off is the one
+  path that reads it while the player runs (0x60672ec).
+- **STOPPED screen.** TOOVII.BIN is read once, then the loader waits; with
+  no key for two minutes it switches off. The screen names the reset: (W)
+  watchdog, (E) exception, (A) assert.
+  **First boot after a flash write:** how the USB updater restarts the chip
+  is not in anything we can read. If it does it through the watchdog, the
+  first boot shows STOPPED (W) once, and the press that follows runs with
+  the limit open ("TOOVII!"). That says nothing about the lowered limit:
+  the test of it is the next power-on from off, which must show plain
+  "TOOVII".
+- **Joystick events.** The scanner sends two or three quick presses as one
+  event (4, 5): now that many steps. A direction held (event 1 at 750 ms,
+  then repeats) acts. A held press is a press everywhere except on a saved
+  station of the radio, where it asks to remove it.
+- **192 MHz.** Boot already sets it (0x6022afe: `0x6022ab4(64)` ->
+  clk_set("sys", 192 MHz), just before the ui task is made), so round 1's
+  "boot leaves 48 MHz" was wrong (0x600065a is only the first, early
+  setting). `app_clock_192` is kept: it is what every stock app does on
+  entry and changes nothing here.
+- **Radio start.** After the stage "music_linein" appears the player waits
+  100 ms before it sets it to 0, unmutes and ramps: the stock handler sets
+  the saved level right after making the stage (0x6058c3c). The test's
+  handler does that 60 ms after the stage appears and stops the run if the
+  radio is heard by then.
+- **MP3 loops.** The end of the sound is where the last whole frame ends,
+  found in the last 3 KB before an ID3v1 tag: an APE or Lyrics3 tag or a cut
+  frame is left out. More than 3 KB of such things: no loop, played by its
+  path. The test file has a cut frame and an APE tag.
+- **The card, once a second.** While a decoder runs, the player no longer
+  opens a file from a folder scan to see that the card is there (the
+  decoder reads through a file of that scan in its own task): it opens
+  TOOVII.BIN by its path instead, as it did for other reasons already. The
+  test stops when a scan is used while the decoder reads through it.
+  Not proven: that an open by path is safe beside the decoder (stock's own
+  screens do it while its player plays, e.g. the song list, 0x6052546).
+- **Sleep timer.** A turn of the knob in the last minute is the volume and
+  does not cancel; any other key does. The banner says "PRESS A KEY TO STAY
+  ON".
+- **Stations file.** A line may have anything after its number ("89.1
+  BBC"). Saving writes the numbers only, so such names are lost when a
+  station is saved or removed on the speaker.
+- **Radio rows.** "RADIO OFF" is the first row; the screen opens on the
+  second, so a press never switches off by accident, and from any list
+  "off" is one step up from the top.
+
 ## Offline evidence
 
-`player-test/run-all.sh` (61 checks, all pass), sheets of screens in
+`player-test/run-all.sh` (all pass), sheets of screens in
 `player-test/`: `n-shelf.png`, `n-lists.png`, `n-loader.png` (with the
 STOPPED screen and "TOOVII!"), `n-home-music.png`, `n-music2.png`,
 `n-sleep.png`, `n-radio.png`, `n-radio2.png`.
@@ -347,8 +420,8 @@ sound still on or with Divoom's voices on.
 ## Not proven without the speaker
 
 1. v21's loader and folder scan have still not run on the speaker; now also
-   the crash guard: the reset-source bits after a real crash, and the write
-   to the other core's limit registers.
+   the crash guard: the reset-source bits after a real crash and after the
+   USB updater's restart, and the write to the other core's limit registers.
 2. Which sleep sound files exist in the speaker's storage, and how loud
    they are against the noise (the trims are 0).
 3. The stock WAV decoder accepts our made-up header and a 1 GiB length.
@@ -369,7 +442,8 @@ sound still on or with Divoom's voices on.
     writes songlist.txt).
 11. That the joystick's press sends a long-press event (type 1, as the
     other keys of the same scanner do); if not, a station cannot be removed
-    on the speaker (it can still be edited on the Mac).
-12. The voice setting byte staying 0 (above).
+    on the speaker (it can still be edited on the Mac). That its double and
+    triple events are 4 and 5 as the knob's are.
+12. The voice setting byte staying 0 between our writes.
 13. That the clock holds the right time; backlight at 10 % readable and not
     flickering; text sizes on the real panel.

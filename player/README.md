@@ -79,7 +79,7 @@ Home: Videos, Music, Radio, Sleep sounds.
 | --- | --- | --- | --- | --- |
 | Joystick up / down | move | previous / next track | move | move |
 | Joystick left / right | back / open | back / forward about 9 s | back | tune 0.1 MHz |
-| Joystick press | open | pause / resume | start / stop; first row: timer | station: tune to it; other rows: save, scan, off |
+| Joystick press | open | pause / resume | start / stop; first row: timer | station: tune to it; other rows: off (the first), save, scan |
 | Joystick press, held | | | | on a station: remove it (asks first) |
 | Other button | back | back (music goes on) | back (sound goes on) | home (radio goes on) |
 
@@ -88,14 +88,16 @@ through the videos; it stops when a video starts. Anything new you start is
 never louder than level 4, whatever the knob was at.
 
 The sleep timer (off, 15, 30, 60, 90 minutes) shows its time left on the
-screens. In its last minute the screen says so and the sound fades; any key
-then keeps the speaker on. Otherwise it switches off, also during a video.
+screens. In its last minute the screen says so and the sound fades; a key
+then keeps the speaker on (a turn of the knob is only the volume). Otherwise
+it switches off, also during a video.
 After two minutes without a key, outside a video, the screen dims and shows
 the time; the knob still works there, any other key only wakes the screen.
 
 If the screen says STOPPED / THE PLAYER CRASHED, the speaker restarted
 because of a fault and is waiting: press a key to try again, or hold the
-other button to switch off.
+other button to switch off (it also switches off by itself after two
+minutes). This can also show once, right after the loader was flashed.
 
 ## Building and flashing
 
@@ -115,7 +117,8 @@ keys, reads `TOOVII.BIN` from the card into RAM, checks it and runs it.
 the card (`tools/toovii-add --install`).
 
 `mkplayer.py` checks every byte it replaces against v316086 and stops on any
-difference. Write `player-flash.bin` at 0 with the JL USB Updater dongle and
+difference, and on a dump longer than the code area (0x1D0000 bytes): the
+image never holds the settings behind it. Write `player-flash.bin` at 0 with the JL USB Updater dongle and
 `jluboottool.py "write 0 player-flash.bin"` (only the code area, 0–0x1CFFFF;
 settings stay). To go back, write the stock dump the same way.
 

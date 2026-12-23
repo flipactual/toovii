@@ -55,7 +55,7 @@ void lim_hook(u32 low, u32 high)
  */
 static s32 crashed(void)
 {
-	return is_reset_source(8) || is_reset_source(20) || is_reset_source(21);
+	return is_reset_source(8) ? 8 : is_reset_source(20) ? 20 : is_reset_source(21) ? 21 : 0;
 }
 
 /*
@@ -187,18 +187,23 @@ void loader_main(void *arg)
 	for (;;) {
 		r = load(&h);
 		if (r > 0 && held) {
-			if (shown != 2)
-				say("STOPPED", "THE PLAYER CRASHED.", "PRESS TO TRY AGAIN");
-			shown = 2;
-			r = idle(&k, bl, 20);
-			if (r == 1 && timer_get_ms() - t0 > 5000)
-				goto off;
-			if (r == 2) {
-				held = 0;
-				arg = (void *)ARG_OPEN;
-				lim_open();
+			/* which kind of reset it was, for whoever is asked about it */
+			say("STOPPED", held == 8 ? "THE PLAYER CRASHED (W)." : held == 20 ? "THE PLAYER CRASHED (E)." :
+			    "THE PLAYER CRASHED (A).", "PRESS TO TRY AGAIN");
+			/* a key within two minutes, or off: the battery is not
+			 * spent on this screen */
+			for (i = 0, r = 0; i < 600 && !r; i++) {
+				r = idle(&k, bl, 20);
+				if (r == 1 && timer_get_ms() - t0 <= 5000)
+					r = 0;
 			}
-			continue;
+			if (r != 2)
+				goto off;
+			held = 0;
+			shown = 2;
+			arg = (void *)ARG_OPEN;
+			lim_open();
+			continue;           /* read again: the card may be another by now */
 		}
 		if (r > 0) {
 			void (*run)(void *) = (void (*)(void *))BIN_ENTRY(&h);

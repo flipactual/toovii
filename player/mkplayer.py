@@ -4,8 +4,10 @@
     python3 mkplayer.py --jl ~/jl-misctools/firmware \
         --flash stock-flash.bin --out player-flash.bin [--build out]
 
-stock-flash.bin is a full 2 MB read of your speaker's flash running Divoom
-firmware v316086 (the dongle backup). Nothing from Divoom ships in this repo:
+stock-flash.bin is a read of the code area (0 to 0x1CFFFF, 1 900 544 bytes)
+of your speaker's flash running Divoom firmware v316086 (the dongle backup).
+A longer file is refused: the settings behind the code area are never part
+of an image. Nothing from Divoom ships in this repo:
 every byte the patch replaces is checked against your dump first, and the
 script stops if any differ.
 
@@ -41,6 +43,7 @@ BASE = 0x2000           # encrypted area starts here
 APP = 0x2100            # app.bin in flash
 APPLEN = 1855416
 HEADLEN = 1855640
+CODE_AREA = 0x1D0000    # 1 900 544 bytes: all an image may be; settings live behind it
 VA = 0x6000100          # virtual address of app.bin offset 0
 # Code only the display state machine reaches, and its SHA-1 in v316086.
 # flash.ld places the loader in the first two; the rest are as dead and
@@ -77,7 +80,7 @@ def call6(pc, target):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--jl", required=True, help="jl-misctools/firmware folder (for jltech)")
-    ap.add_argument("--flash", required=True, help="your stock 2 MB flash dump")
+    ap.add_argument("--flash", required=True, help="your stock dump of the code area (0x1D0000 bytes)")
     ap.add_argument("--out", required=True)
     ap.add_argument("--build", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "out"),
                     help="folder with parts.txt and entry.txt from build.sh")
@@ -100,6 +103,13 @@ def main():
 
     fw = bytearray(open(a.flash, "rb").read())
     end = APP + APPLEN
+    # The image is written at 0 as it is. Behind the code area are the
+    # speaker's live settings, which must never be in it.
+    if len(fw) > CODE_AREA:
+        sys.exit("%s is %d bytes: longer than the code area (%d). Use a dump of 0-%#x only, "
+                 "so the image cannot write the settings behind it" % (a.flash, len(fw), CODE_AREA, CODE_AREA - 1))
+    if len(fw) < end:
+        sys.exit("%s is too short to hold the app" % a.flash)
     jl_sfc_cipher(fw, BASE, end - BASE, BASE, KEY)
     if jl_crc16(bytes(fw[APP:end])) != struct.unpack_from("<H", fw, 0x2022)[0]:
         sys.exit("app CRC is wrong after decrypting: not a v316086 dump, or a damaged one")
@@ -130,6 +140,7 @@ def main():
     struct.pack_into("<H", fw, 0x2000, jl_crc16(bytes(fw[0x2002:0x2020])))
     plain = bytes(fw)
     jl_sfc_cipher(fw, BASE, end - BASE, BASE, KEY)
+    assert len(fw) <= CODE_AREA
     open(a.out, "wb").write(fw)
 
     # check: decrypt what we wrote and compare
