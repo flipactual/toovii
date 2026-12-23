@@ -43,6 +43,13 @@ u32 host_bl;
 void set_brightness(u32 p) { host_bl = p; printf("brightness %u\n", p); }
 u8 saved_brightness(void) { return 0; }
 static int dheap_n;
+/* What the player holds: blocks of memory and open files (its own; what the
+ * stock code opens for itself is not counted). Printed when a script ends
+ * and at power-off; checks.py compares scripts that do a thing once and many
+ * times. */
+static int n_alloc, n_files, most_alloc, most_files;
+static void *counted(void *p) { if (p && ++n_alloc > most_alloc) most_alloc = n_alloc; return p; }
+static void *opened(void *f) { if (f && ++n_files > most_files) most_files = n_files; return f; }
 /* HOST_NO_DHEAP: Divoom's heap gives nothing. HOST_ONE_DHEAP: one block only. */
 void *divoom_malloc(u32 n, const char *func, u32 line)
 {
@@ -50,7 +57,7 @@ void *divoom_malloc(u32 n, const char *func, u32 line)
 	if (getenv("HOST_NO_DHEAP") || (getenv("HOST_ONE_DHEAP") && dheap_n))
 		return 0;
 	dheap_n++;
-	return malloc(n);
+	return counted(malloc(n));
 }
 /* the loader's two questions */
 s32 host_crashed(void) { return getenv("HOST_RESET") != 0; }
@@ -60,6 +67,8 @@ static u32 idle_state[8];
 static const char *card;
 static int ejected;
 static unsigned long long now_us;
+static unsigned long long wdt_fed, wdt_gap;
+static void wdt_stock(void);
 static u8 screen[160 * 128 * 2];
 static unsigned long long dma_end;
 /*
@@ -108,6 +117,33 @@ static u32 heard(void);
 static int in_audio;
 static u32 video_level;         /* the level a video's sound was last heard at */
 static int is_video;            /* the decoder that runs is a video's */
+/*
+ * Two more rules about loudness.
+ * LOUD REOPEN: a stream that opens after 300 ms or more of silence opens at
+ * level 0 and comes up in steps, a video's too (after a pause, or when its
+ * sound had ended).
+ * LOUD CAP: videos, music, radio and sleep sounds each have a highest level
+ * they may be heard at: 4 the first time that kind is heard since power-on,
+ * then one more for every click up of the knob while that kind is the one
+ * that plays, or was the last to. (Clicks down are not taken off: the rule
+ * is an upper bound.)
+ */
+static unsigned long long last_heard_us;
+static int allowed[4] = { -1, -1, -1, -1 }, cur_kind = -1;
+static const char *const kind_names[] = { "video", "music", "radio", "sleep sound" };
+static void kind_is(int k)
+{
+	if (allowed[k] < 0)
+		allowed[k] = 4;
+	cur_kind = k;
+}
+static void cap_check(int level, const char *what)
+{
+	if (cur_kind >= 0 && level > allowed[cur_kind]) {
+		printf("LOUD CAP: %s at level %d, may be %d (%s)\n", kind_names[cur_kind], level, allowed[cur_kind], what);
+		exit(1);
+	}
+}
 int player_key(void *e);
 void loader_main(void *arg);
 void player_main(void *arg);
@@ -168,9 +204,9 @@ void *h_fopen(const char *path, const char *mode)
 	if (m && mode[0] == 'w' && getenv("HOST_W_KEEPS")) {
 		FILE *f = fopen(m, "r+b");
 		if (f)
-			return f;
+			return opened(f);
 	}
-	return m ? fopen(m, mode[0] == 'w' ? "w+b" : "rb") : 0;
+	return m ? opened(fopen(m, mode[0] == 'w' ? "w+b" : "rb")) : 0;
 }
 
 int h_fwrite(void *f, const void *buf, u32 len)
@@ -314,7 +350,9 @@ void *fscan(const char *path, const char *args, u32 depth)
 	fs->magic = HSCAN_MAGIC;
 	snprintf(fs->root, sizeof fs->root, "%s", m);
 	scan_dir(fs, "", depth);
+	wdt_stock();                /* as each entry is read, so before this time is counted */
 	now_us += fs->count * 1000ull;
+	wdt_fed = now_us;
 	scans++;
 	printf("scan t=%llu files=%u\n", now_us / 1000, fs->count);
 	return fs;
@@ -357,6 +395,7 @@ void *fselect(void *p, int mode, int arg)
 		exit(1);
 	}
 	now_us += 2000;
+	wdt_fed = now_us;
 	scan_busy(fs);
 	decoder_runs();
 	if (ejected || arg < 1 || arg > fs->count)
@@ -375,7 +414,7 @@ void *fselect(void *p, int mode, int arg)
 	hopen[i].fs = fs;
 	hopen[i].n = arg;
 	fs->cur = arg;
-	return f;
+	return opened(f);
 }
 
 /* UTF-8 to UTF-16LE; returns bytes */
@@ -594,11 +633,12 @@ int h_fclose(void *f)
 	for (i = 0; i < 16; i++)
 		if (hopen[i].f == f)
 			hopen[i].f = 0;
+	n_files--;
 	return fclose(f);
 }
-void *zalloc(u32 n) { return calloc(1, n); }
-void *h_malloc(u32 n) { return malloc(n); }
-void h_free(void *p) { free(p); }
+void *zalloc(u32 n) { return counted(calloc(1, n)); }
+void *h_malloc(u32 n) { return counted(malloc(n)); }
+void h_free(void *p) { if (p) n_alloc--; free(p); }
 
 static u32 a_heard;      /* bytes into the sound of the block the decoder read last */
 
@@ -621,7 +661,25 @@ static void pushed(void *buf)
 }
 
 static u32 area_px;
-void wdt_clear(void) {}
+/* The watchdog: the longest the player or the loader went without feeding
+ * it, in this program's time (which counts what the card costs here, not
+ * what the processor does). The stock scan and file selection feed it
+ * themselves, once for every directory entry they read (0x615af36); the
+ * stock seek does not, and the time this program charges for a seek (1 ms a
+ * megabyte walked, a guess on the slow side) is the longest gap there is:
+ * 2.1 s to the end of a 2 GiB file. The chip's own limit is 16.4 s
+ * (0x6021022, table 0x60b6198); 4 s is taken as too long. */
+static void wdt_stock(void)
+{
+	if (now_us - wdt_fed > wdt_gap)
+		wdt_gap = now_us - wdt_fed;
+	if (now_us - wdt_fed > 4000000) {
+		printf("WATCHDOG NOT FED for %llu ms (BAD)\n", (now_us - wdt_fed) / 1000);
+		exit(1);
+	}
+	wdt_fed = now_us;
+}
+void wdt_clear(void) { wdt_stock(); }
 /* The decoder tells the task that started it of the end through that task's
  * queue; the stock os_taskq_accept runs such a message itself. */
 static struct fdec *end_pending;
@@ -734,6 +792,8 @@ int dvol_set(void *p, u32 channels, u32 level)
 		exit(1);
 	}
 	d->level = level;
+	if (active && active->stage == d && !active->paused)
+		cap_check((int)level, "stage");
 	if (active && active->stage == d && is_video)
 		video_level = level;
 	printf("stage level %u gain %u t=%llu\n", d->level, d->cfg.gains[d->level], now_us / 1000);
@@ -910,6 +970,12 @@ int file_app_open(void *p)
 		printf("LOUD START: level %u\n", fd->stage->level);
 		exit(1);
 	}
+	if (fd->stage->level && now_us - last_heard_us >= 300000) {
+		printf("LOUD REOPEN: level %u after %llu ms of silence\n", fd->stage->level, (now_us - last_heard_us) / 1000);
+		exit(1);
+	}
+	kind_is(video ? 0 : o == &stock_ops || ((struct ahead *)h)->size >= 0x40000000u ? 3 : 1);
+	cap_check((int)fd->stage->level, "open");
 	if (!video)
 		video_level = 0;
 	is_video = video;
@@ -948,6 +1014,8 @@ void file_app_stop(void *p)
 		exit(1);
 	}
 	if (active == fd) {
+		if (heard() && !fd->paused)
+			last_heard_us = now_us;
 		if (heard() && !fd->paused)
 			printf("stopped at gain=%u\n", heard());
 		if (fd->paused)
@@ -1119,6 +1187,8 @@ static void audio_tick(void)
 	if (in_audio)
 		return;
 	in_audio = 1;
+	if (active && !active->paused && heard())
+		last_heard_us = now_us;
 	audio_run();
 	in_audio = 0;
 }
@@ -1133,7 +1203,19 @@ void rtc_now(void *p)
 	if (getenv("HOST_RTC"))
 		sscanf(getenv("HOST_RTC"), "%u-%u-%u %u:%u", &y, &mo, &d, &h, &mi);
 	s += h * 3600 + mi * 60;
-	t->year = (u16)y; t->month = (u8)mo; t->day = (u8)(d + s / 86400);
+	/* days roll into the next month and year, as the chip's calendar does */
+	for (d += (unsigned)(s / 86400);;) {
+		static const u8 len[] = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
+		unsigned n = len[mo - 1] + (mo == 2 && y % 4 == 0 && (y % 100 || y % 400 == 0));
+		if (d <= n)
+			break;
+		d -= n;
+		if (++mo > 12) {
+			mo = 1;
+			y++;
+		}
+	}
+	t->year = (u16)y; t->month = (u8)mo; t->day = (u8)d;
 	t->hour = (u8)(s / 3600 % 24); t->min = (u8)(s / 60 % 60); t->sec = (u8)(s % 60);
 }
 
@@ -1188,11 +1270,21 @@ static void fm_audible(void)
 		printf("RADIO LOUD: heard at level %d\n", fm_level);
 		exit(1);
 	}
+	/* back after more than a moment of silence (a scan, a mute): from 0 */
+	if (on && !fm_heard && fm_level > 0 && now_us - last_heard_us >= 300000) {
+		printf("LOUD REOPEN (radio): level %d after %llu ms of silence\n", fm_level, (now_us - last_heard_us) / 1000);
+		exit(1);
+	}
+	if ((on || fm_heard) && fm_level > 0)
+		last_heard_us = now_us;
 	if (on != fm_heard || on)
 		printf("radio %s t=%llu freq=%d level=%d\n", on ? "heard" : "silent", now_us / 1000, fm_freq, fm_level);
 	fm_heard = on;
-	if (on)
+	if (on) {
 		fm_heard_level = fm_level;
+		kind_is(2);
+		cap_check(fm_level, "radio");
+	}
 }
 static void fm_set_level(int v, const char *who)
 {
@@ -1307,6 +1399,7 @@ static void linein_handler(void)
 	linein_due = 0;
 	if (getenv("HOST_LINEIN_FAILS")) {
 		free(host_linein);
+		n_alloc--;                  /* the stock handler frees the player's block */
 		host_linein = 0;
 		printf("linein fails t=%llu\n", now_us / 1000);
 		return;
@@ -1328,6 +1421,7 @@ void linein_close(void)
 	linein_due = linein_set = 0;
 	fm_linein = 0;
 	free(host_linein);
+	n_alloc--;
 	host_linein = 0;
 	printf("linein close t=%llu\n", now_us / 1000);
 }
@@ -1353,14 +1447,16 @@ void divoom_power_off(void)
 		printf("POWER OFF WITH DIVOOM'S VOICES ON\n");
 		exit(1);
 	}
-	printf("power off t=%llu kept volume=%d bin opens=%d\n", now_us / 1000, volume, bin_opens);
+	printf("power off t=%llu kept volume=%d bin opens=%d mallocs=%d files=%d most=%d,%d\n", now_us / 1000, volume, bin_opens,
+	       n_alloc, n_files, most_alloc, most_files);
 	exit(0);
 }
 void soft_poweroff(u32 a) { exit(0); }
-void hci_connectable_control(u8 en) {}
-void hci_discoverable_control(u8 en) {}
+static void bt_arg(u8 en) { if (en) { printf("BAD BLUETOOTH CALL: switched on\n"); exit(1); } }
+void hci_connectable_control(u8 en) { bt_arg(en); }
+void hci_discoverable_control(u8 en) { bt_arg(en); }
 static int bt_calls;
-void ble_adv_enable(u8 en) { if (!bt_calls++) printf("bluetooth off t=%llu\n", now_us / 1000); }
+void ble_adv_enable(u8 en) { bt_arg(en); if (!bt_calls++) printf("bluetooth off t=%llu\n", now_us / 1000); }
 
 /* ---- script ---- */
 struct step { u32 t; char kind[8]; int a, b, c; char file[256]; };
@@ -1374,6 +1470,8 @@ static void script_tick(void)
 		struct step *s = &steps[next_step++];
 		if (!strcmp(s->kind, "key")) {
 			u8 e[8] = { 0, (u8)s->a, (u8)s->b, 0, (u8)s->c, 0, 0, 0 };
+			if (s->a == 6 && s->c == 0 && cur_kind >= 0 && allowed[cur_kind] < 16)
+				allowed[cur_kind]++;
 			printf("key t=%u %d %d %d -> %s\n", t, s->a, s->b, s->c,
 			       player_key(e) ? "divoom" : "player");
 		} else if (!strcmp(s->kind, "shot")) {
@@ -1388,7 +1486,8 @@ static void script_tick(void)
 			ejected = 0;
 			printf("insert t=%u %s\n", t, card);
 		} else if (!strcmp(s->kind, "end")) {
-			printf("end t=%u idle=%u stages=%d scans=%d\n", t, idle_state[3], dvols, scans);
+			printf("end t=%u idle=%u stages=%d scans=%d mallocs=%d files=%d most=%d,%d wdt=%llu ms\n", t, idle_state[3], dvols, scans,
+			       n_alloc, n_files, most_alloc, most_files, wdt_gap / 1000);
 			exit(0);
 		}
 	}

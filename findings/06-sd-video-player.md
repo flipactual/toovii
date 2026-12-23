@@ -44,14 +44,20 @@ Player mapping (`key_action` in `player.c`):
 
 | Control | Library | Playing |
 | --- | --- | --- |
-| Knob turn | move selection | volume |
-| Knob click (IO 0 click) | play | mute / unmute (a turn also unmutes) |
-| Knob double / triple click | next / previous | next / previous video |
-| Any long press | power off (ignored in the first 5 s) | power off |
-| Joystick up / down (AD 0 / 2) | move selection | previous / next episode; down on the last one does nothing |
-| Joystick left / right (AD 1 / 3) | previous / next show; back / play in a show | back / forward 10 s (with under 12 s left, forward goes half of what is left) |
-| Joystick press (AD 4) | play | pause / resume |
-| Other button (IO 1, AD 5–7) | — | back to the library |
+| Knob turn (rotary) | volume (up: a level every 40 ms at most) | volume |
+| Knob press (IO 0 click, or held: IO 0 long) | mute / unmute (a turn also unmutes) | mute / unmute |
+| Knob double / triple press | next / previous | next / previous video |
+| Power button held (IO 1 long) | power off (ignored in the first 5 s) | power off |
+| Power button click (IO 1, AD 5–7) | back; on the shelf: home | back to the list |
+| Joystick up / down (AD 0 / 2) | move; up on the shelf: home | previous / next episode, once however long it is held; down on the last one does nothing |
+| Joystick left / right (AD 1 / 3) | previous / next show; back / play in a show | back / forward 10 s, repeating while held (with under 12 s left, forward goes half of what is left) |
+| Joystick press (AD 4) | open / play | pause / resume |
+
+Two or three quick pushes of a direction come from the scanner as one event
+and are that many steps (on a playing screen: left and right only). A press
+is never repeated, and keys still waiting when the screen changes are
+dropped. Only the power button's long press switches off: the knob's press,
+held, is a mute (v25; before, any IO long press was power off).
 
 The AD directions are inferred from Divoom's message meanings, not measured.
 

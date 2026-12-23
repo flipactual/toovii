@@ -51,6 +51,7 @@
 #define VOL_MAX 16
 #define VOL_START (VOL_MAX / 4)   /* highest level at power-on */
 #define OSD_MS 2500
+#define SEEK_MAX 0x7fffffffu
 
 enum { L_NONE, L_VIDEO, L_MUSIC };          /* what the library holds */
 enum { S_OFF, S_MUSIC, S_RADIO, S_NOISE };  /* the sound that is on, whatever the screen shows; as the home menu's rows */
@@ -118,6 +119,7 @@ struct menu {
 	const char *corner;                         /* in place of "3/12" */
 	const char *foot;                           /* a line at the bottom: what plays */
 	const char *hint;                           /* a line at the bottom: what the keys do */
+	const char *hint2;                          /* a second one: how to leave */
 	u8 big;                                     /* four large rows */
 };
 
@@ -158,7 +160,14 @@ struct ctx {
 	u8 one_lib;
 	u8 rep_a, rep_n;        /* an action still to be given again, and how often */
 	u8 want_hold;           /* the screen has a use for a held press (else it is a press) */
-	u8 was_video;           /* the last thing started was a video */
+	u8 was_video;           /* a video plays, or the one before it has just ended: the next is not new */
+	u8 no_rep;              /* a screen where something plays: only left and right repeat */
+	u8 fm_hold;             /* the chip stays muted whatever the knob says: it is tuning or scanning */
+	u8 src;                 /* what the knob's level belongs to: 0 videos, or S_MUSIC, S_RADIO, S_NOISE */
+	s8 src_vol[5];          /* the level each of those was left at since power-on; -1: not used yet ([4]: none yet) */
+	u8 too_big;             /* the video that would not open is past what the player can seek in */
+	u32 up_ms;              /* when the knob last took the level up */
+	u8 up_n;                /* clicks up still to be taken, one every 40 ms */
 	u16 m_keep;             /* the track (+1) that played when the music library had to go */             /* no memory for two: reading one lets go of the other */
 	u32 vol_until;            /* the menu shows the volume until then */
 	/* playback */
@@ -348,7 +357,7 @@ static s32 wrap(u8 *fb, s32 x, s32 y, const char *s, u16 col, s32 n, s32 max)
 	return lines;
 }
 
-static void message(struct ctx *c, const char *big, const char *l1, const char *l2)
+static void message3(struct ctx *c, const char *big, const char *l1, const char *l2, const char *l3)
 {
 	u8 *fb = backbuf(c);
 	fill(fb, 0, 0, W, H, C_BLACK);
@@ -357,7 +366,16 @@ static void message(struct ctx *c, const char *big, const char *l1, const char *
 		center(fb, 72, l1, C_GREY, 1);
 	if (l2)
 		center(fb, 84, l2, C_GREY, 1);
+	if (l3) {
+		fill(fb, 0, H - 13, W, 1, C_DIM);
+		center(fb, H - 9, l3, C_GREY, 1);
+	}
 	show(c);
+}
+
+static void message(struct ctx *c, const char *big, const char *l1, const char *l2)
+{
+	message3(c, big, l1, l2, 0);
 }
 
 static char *num(char *d, u32 v, u32 digits)
@@ -387,8 +405,10 @@ static s32 key_action(u32 k)
 	if (type == K_RDEC)
 		return val == 0 ? A_VOLUP : A_VOLDN;
 	if (type == K_IO) {
+		/* only the power button's long press switches off; the knob's,
+		 * held, is its press */
 		if (ev == E_LONG)
-			return A_POWER;
+			return val == 1 ? A_POWER : val == 0 ? A_MUTE : A_NONE;
 		if (val == 0) {
 			if (ev == E_CLICK) return A_MUTE;   /* the knob's press: mute, on every screen */
 			if (ev == E_DOUBLE) return A_NEXT;
@@ -426,6 +446,13 @@ static s32 key_action(u32 k)
 static void power_off(struct ctx *c);
 static void sleep_set(struct ctx *c, s32 sel);
 
+/* A new screen: keys pressed for the one before are not for it. */
+static void flush(struct ctx *c)
+{
+	c->k.kt = c->k.kh;
+	c->rep_n = 0;
+}
+
 static s32 next_action(struct ctx *c)
 {
 	if (c->rep_n) {
@@ -454,11 +481,20 @@ static s32 next_action(struct ctx *c)
 			}
 			if (a == A_HOLD && !c->want_hold)
 				a = A_OK;
-			/* the scanner makes one event of two or three quick presses
-			 * of the joystick: that many steps */
-			if (k >> 16 == K_AD && (((k >> 8) & 0xff) == E_DOUBLE || ((k >> 8) & 0xff) == E_TRIPLE)) {
-				c->rep_a = (u8)a;
-				c->rep_n = ((k >> 8) & 0xff) == E_DOUBLE ? 1 : 2;
+			if (k >> 16 == K_AD && a >= A_UP && a <= A_RIGHT) {
+				u32 ev = (k >> 8) & 0xff;
+				s32 seek = a == A_LEFT || a == A_RIGHT;
+				/* where something plays, holding up or down is one
+				 * step (the next episode or track), not several */
+				if (ev == E_HOLD && c->no_rep && !seek)
+					continue;
+				/* the scanner makes one event of two or three quick
+				 * pushes of the joystick: that many steps, for a
+				 * direction (its press is never repeated) */
+				if ((ev == E_DOUBLE || ev == E_TRIPLE) && (seek || !c->no_rep)) {
+					c->rep_a = (u8)a;
+					c->rep_n = ev == E_DOUBLE ? 1 : 2;
+				}
 			}
 			return a;
 		}
@@ -476,11 +512,11 @@ static void bt_off(void)
 }
 
 static void snd_service(struct ctx *c);
+static void knob_up(struct ctx *c);
 
 static void housekeeping(struct ctx *c)
 {
 	u32 t = now();
-	u32 up = t - c->start_ms;
 	u32 msg[32];
 	wdt_clear();
 	/* Divoom still posts UI updates to this task's queue: take them so the
@@ -504,10 +540,12 @@ static void housekeeping(struct ctx *c)
 		if (VOICE_CFG)
 			VOICE_CFG[VOICE_PCT] = 0;
 	}
-	/* Divoom turns Bluetooth on during boot; keep switching it off. */
-	if (up > 3000 && t - c->bt_ms >= (c->bt_n < 4 ? 2000 : 10000)) {
+	/* Bluetooth cannot be switched on in this firmware (mkplayer.py); it
+	 * is switched off all the same, from the first pass on. */
+	if (!c->bt_n || t - c->bt_ms >= (c->bt_n < 4 ? 2000 : 10000)) {
 		c->bt_ms = t;
-		c->bt_n++;
+		if (c->bt_n < 4)
+			c->bt_n++;
 		bt_off();
 	}
 	snd_service(c);
@@ -560,14 +598,17 @@ static u32 rnd(struct ahdl *h)
 	return h->seed >> 16;
 }
 
-/* The next sample of noise, far under full scale (white: a sixteenth, about
- * 29 dB under a full-scale sine), since a decoded song is rarely that far
- * down and the same level on the knob should not be louder for noise. */
+/* The next sample of noise, as loud as the talk in a video is at the same
+ * place on the knob. Episodes made by toovii-add measure -24.4 to -24.8 LUFS
+ * (ITU-R BS.1770, four of them); with these gains white and pink noise
+ * measure -24.6 and brown -25.7. Brown is mostly bass, which that measure
+ * counts for little, so it is 9.5 dB up on its v24 samples; it cannot clip
+ * (three quarters of a sum kept inside 16 bits). */
 static s32 noise(struct ahdl *h)
 {
 	s32 w = (s32)rnd(h) - 32768, k;
 	if (h->gen == 0)
-		return w >> 4;
+		return (w * 13) >> 8;
 	if (h->gen == 1) {
 		/* pink: eight white sources, each changed half as often as the last */
 		u32 n = ++h->cnt;
@@ -575,7 +616,7 @@ static s32 noise(struct ahdl *h)
 			n >>= 1;
 		h->sum += w - h->row[k];
 		h->row[k] = w;
-		return (h->sum * 3) >> 7;
+		return (h->sum * 13) >> 9;
 	}
 	/* brown: the sum of small white steps, pulled back to the middle, and
 	 * kept inside 16 bits whatever the steps add up to */
@@ -584,7 +625,7 @@ static s32 noise(struct ahdl *h)
 		h->brown = 32767;
 	if (h->brown < -32767)
 		h->brown = -32767;
-	return h->brown >> 2;
+	return (h->brown * 3) >> 2;
 }
 
 /* Fills fr with the stereo frame at byte p of the sound; 0 when there is none. */
@@ -761,9 +802,10 @@ static void audio_stop(struct ctx *c)
  * next power-on; it does not change what is heard.
  */
 /* Levels taken off each kind of sound so that they are about as loud as each
- * other at one place on the knob. All 0 until they have been heard side by
- * side on the speaker: the made-up noise is turned down in its samples
- * instead (noise()). */
+ * other at one place on the knob. All 0: the made-up noise is matched to a
+ * video's talk in its samples instead (noise()), and Divoom's own sleep
+ * sounds and the radio have not been measured (they are only on the
+ * speaker). */
 static const u8 trim[] = { 0 /* videos */, 0 /* music */, 0 /* radio */, 0 /* sleep sounds */ };
 
 /*
@@ -791,9 +833,10 @@ static void vol_apply(struct ctx *c)
 			dvol_set_named(DVOL_LIST, MUSIC_NAME, (u32)v, 0);
 	}
 	if (c->s_kind == S_RADIO) {
-		if (c->fm_muted != c->mute) {
-			c->fm_muted = c->mute;
-			fm_mute(c->fm, c->mute);
+		u8 m = c->mute || c->fm_hold;
+		if (c->fm_muted != m) {
+			c->fm_muted = m;
+			fm_mute(c->fm, m);
 		}
 	} else if (c->saved != c->vol) {
 		c->saved = (s8)c->vol;
@@ -817,13 +860,23 @@ static void ramp_start(struct ctx *c)
 	c->ramp_ms = now();
 }
 
-/* Something new to listen to never starts above the level the speaker
- * powers on at, whatever the last thing was turned up to. */
-static void source_cap(struct ctx *c)
+/* Videos, music, the radio and the sleep sounds each have their own level
+ * while the speaker is on: the knob's level is kept for the kind that is
+ * left and the new kind goes on at the level it was left at. The first time
+ * a kind is used since power-on it starts no higher than the speaker powers
+ * on at, whatever the last thing was turned up to. */
+static void source_cap(struct ctx *c, s32 kind)
 {
-	if (c->vol > VOL_START)
+	c->src_vol[c->src] = (s8)c->vol;
+	if (c->src_vol[kind] >= 0)
+		c->vol = c->src_vol[kind];
+	else if (c->vol > VOL_START)
 		c->vol = VOL_START;
-	c->was_video = 0;
+	c->src_vol[kind] = (s8)c->vol;
+	c->src_vol[4] = -1;
+	c->src = (u8)kind;
+	if (kind)
+		c->was_video = 0;
 }
 
 /*
@@ -869,13 +922,15 @@ static void dec_open(struct ctx *c, const char *carrier, u32 type, s32 own)
 static u32 audio_start(struct ctx *c, u32 pos_ms)
 {
 	struct tvv *hd = &c->hd;
-	u32 fus8 = hd->afr_us / 8, idx;
+	u32 fus8 = hd->afr_us / 8, idx, t = now();
 	audio_stop(c);
 	c->a_end = 1;
 	c->a_err = 0;
-	/* No ramp here: a skip or a resume goes on at the level that was just
+	/* No ramp here for a skip: it goes on at the level that was just
 	 * heard, as p10-p20 did on the speaker (the stage fades in by itself,
-	 * dvol_cfg). The video's start ramps (play), and so does unmute. */
+	 * dvol_cfg), unless finding the place took long enough to be a
+	 * silence (below). The video's start, a pause's end (begin_at) and
+	 * unmute ramp. */
 	if (!hd->audio_size || !hd->afr_bytes || !fus8)
 		return pos_ms;
 	idx = pos_ms * 125 / fus8;
@@ -904,6 +959,8 @@ static u32 audio_start(struct ctx *c, u32 pos_ms)
 	 * has started: the sound is at the end of a file that can be over 1 GB */
 	if (!fseek(c->ah.f, c->ah.base, 0))
 		c->ah.fpos = 0;
+	if (now() - t >= 250)
+		ramp_start(c);                  /* far into a large file: after that long, up from 0 */
 	dec_open(c, BIN_PATH, 1, 1);              /* MP3 */
 	return pos_ms;
 }
@@ -1384,6 +1441,8 @@ static void draw_shelf(struct ctx *c)
 	scat(e, n == 1 ? " VIDEO" : " EPISODES");
 	text(fb, 5, H - 12, t, C_GREY, 1, 0);
 	corner(c, fb, H - 12, c->lb->shw, c->lb->ns, C_GREY);
+	/* the way out, above the cards */
+	center(fb, 4, "UP: HOME", C_GREY, 1);
 	show(c);
 }
 
@@ -1451,6 +1510,10 @@ static void begin_at(struct ctx *c, u32 pos)
 {
 	if (pos >= c->hd.duration_ms)
 		pos = c->hd.duration_ms ? c->hd.duration_ms - 1 : 0;
+	/* from silence (the start, a pause, the sound's end) it comes up a
+	 * level at a time; a skip while it plays goes on at the level heard */
+	if (!c->afd || c->a_end || !c->a_run)
+		ramp_start(c);
 	pos = audio_start(c, pos);
 	c->clk_pos = pos;
 	c->clk_ms = now();
@@ -1535,8 +1598,13 @@ static int present(struct ctx *c, s32 f)
 			return 0;
 	}
 	c->osd_drawn = osd_wanted(c);
-	if (c->osd_drawn)
+	if (c->osd_drawn) {
 		draw_osd(c, fb);
+	} else if (c->mute) {
+		/* muted, and the bar gone: a small mark says why it is silent */
+		fill(fb, W - 33, H - 13, 31, 11, C_BAR);
+		text(fb, W - 30, H - 11, "MUTE", C_ACCENT, 1, 0);
+	}
 	show(c);
 	c->shown = f;
 	c->loaded = -1;
@@ -1570,6 +1638,15 @@ static int video_open(struct ctx *c, s32 i)
 		video_close(c);
 		return 0;
 	}
+	/* the stock fseek takes a signed place: nothing past 2 GiB can be
+	 * reached, so a file that needs it is not played at all (toovii-add
+	 * makes parts of a video that long) */
+	if (hd->frame_off > SEEK_MAX || hd->nframes > (SEEK_MAX - hd->frame_off) / FRAME ||
+	    (hd->audio_size && (hd->audio_off > SEEK_MAX || hd->audio_size > SEEK_MAX - hd->audio_off))) {
+		video_close(c);
+		c->too_big = 1;
+		return 0;
+	}
 	if (!hd->duration_ms)
 		hd->duration_ms = hd->nframes * 1000 / hd->fps_milli * 1000;
 	return 1;
@@ -1588,6 +1665,16 @@ static u32 __attribute__((noinline)) skip_to(struct ctx *c, s32 a)
 	return p + (left > 12000 ? 10000 : left / 2);
 }
 
+/* A click up of the knob that is still to be taken, when it is time. */
+static void knob_up(struct ctx *c)
+{
+	if (c->up_n && now() - c->up_ms >= RAMP_MS) {
+		c->up_n--;
+		c->up_ms = now();
+		set_volume(c, c->vol + 1);
+	}
+}
+
 /* The knob while a video plays: its press mutes or unmutes, a turn changes
  * the level and unmutes. */
 static void __attribute__((noinline)) knob(struct ctx *c, s32 a)
@@ -1596,6 +1683,16 @@ static void __attribute__((noinline)) knob(struct ctx *c, s32 a)
 	c->mute = a == A_MUTE && !c->mute;
 	if (was && !c->mute)
 		ramp_start(c);              /* back from mute: up from 0, not at once */
+	if (a == A_VOLUP) {
+		/* a fast spin goes up a level every 40 ms at most: the clicks
+		 * are kept and taken one at a time (knob_up). Down is at once. */
+		if (c->up_n < VOL_MAX)
+			c->up_n++;
+		knob_up(c);
+		vol_apply(c);
+		return;
+	}
+	c->up_n = 0;
 	set_volume(c, c->vol + a - A_MUTE);
 }
 
@@ -1604,12 +1701,14 @@ static s32 play(struct ctx *c, s32 i)
 	s32 a, f, last = -1;
 	/* a video after anything else (or the first thing since power-on) is
 	 * something new to listen to; the next episode is not */
-	if (!c->was_video)
-		source_cap(c);
-	c->was_video = 1;
 	snd_stop(c);                    /* a video has its own sound */
+	if (!c->was_video)
+		source_cap(c, 0);
+	c->was_video = 1;
+	c->too_big = 0;
 	if (!video_open(c, i))
 		return P_ERROR;
+	flush(c);
 	ramp_start(c);
 	c->shown = -1;
 	c->loaded = -1;
@@ -1624,8 +1723,7 @@ static s32 play(struct ctx *c, s32 i)
 			switch (a) {
 			case A_OK:
 				if (c->paused) {
-					ramp_start(c);      /* the knob may have moved meanwhile */
-					begin_at(c, c->pause_pos);
+					begin_at(c, c->pause_pos);      /* up from 0: begin_at */
 				} else {
 					c->pause_pos = play_pos(c);
 					audio_stop(c);
@@ -1733,33 +1831,41 @@ static void play_from(struct ctx *c, s32 k)
 	s32 r, n = ep_count(c);
 	for (;;) {
 		c->lb->sel = k;
+		c->no_rep = 1;
 		r = play(c, ep_video(c, k));
+		c->no_rep = 0;
 		c->key_ms = now();      /* a video is not time without a key */
+		flush(c);
 		if (r == P_ERROR) {
 			u8 *fb = backbuf(c);
 			fill(fb, 0, 0, W, H, C_BLACK);
-			center(fb, 16, "CAN'T PLAY", C_WHITE, 2);
+			center(fb, 16, c->too_big ? "TOO LONG" : "CAN'T PLAY", C_WHITE, 2);
 			wrap(fb, 5, 44, STR(c, EP(c, ep_video(c, k)).name), C_GREY, 25, 6);
-			center(fb, 112, "IS IT ON THE CARD?", C_GREY, 1);
+			center(fb, 112, c->too_big ? "ADD IT AGAIN: TOOVII-ADD" : "IS IT ON THE CARD?", C_GREY, 1);
 			show(c);
 			wait_ms(c, 2500);
-			lib_load(c, L_VIDEO);
-			return;
+			flush(c);
+			if (!c->too_big)
+				lib_load(c, L_VIDEO);
+			break;
 		}
 		if (r == P_LIBRARY)
-			return;
+			break;
 		if (r == P_PREV)
 			k = k > 0 ? k - 1 : 0;
 		else if (k + 1 < n)
 			k++;
 		else
-			return;         /* the end of the show */
+			break;          /* the end of the show */
 	}
+	/* back on the shelf: the next video chosen is a new thing to listen to */
+	c->was_video = 0;
 }
 
 /* ---------- the sound that plays on: music, sleep sounds, radio ---------- */
 
 static void radio_off(struct ctx *c);
+static const char *playing(struct ctx *c);
 
 /* Stops whatever is on, gently: the level goes to 0 before the stream does. */
 static void snd_stop(struct ctx *c)
@@ -2107,6 +2213,7 @@ static void noise_play(struct ctx *c, s32 id)
 static void snd_service(struct ctx *c)
 {
 	u32 t = now();
+	knob_up(c);
 	if (c->ramp < VOL_MAX && t - c->ramp_ms >= RAMP_MS &&
 	    (c->s_kind == S_RADIO || (c->afd && c->a_run))) {
 		c->ramp_ms = t;
@@ -2317,16 +2424,25 @@ static void radio_tune(struct ctx *c, u32 f)
 	if (f > FM_HIGH)
 		f = FM_LOW;
 	c->fm_freq = (u16)f;
-	fm_mute(c->fm, 1);              /* no noise while the chip moves */
+	c->fm_hold = 1;                 /* no noise while the chip moves, whatever the knob does */
+	vol_apply(c);
 	fm_set_fre(c->fm, (u16)f);
-	fm_mute(c->fm, c->mute);
-	c->fm_muted = c->mute;
+	c->fm_hold = 0;
+	vol_apply(c);
 }
 
 /* Off, in the order Divoom's radio leaves (0x6054a32): the stream, its "radio
  * is on" mark, the amplifier back, the chip's power. */
 static void radio_off(struct ctx *c)
 {
+	/* gently, as every other sound stops: the stage to 0, a moment for
+	 * its fade, and only then the chip's mute and the stream */
+	if (c->s_kind == S_RADIO && DVOL_LIST && c->lvl > 0 && !c->fm_muted) {
+		c->lvl = 0;
+		dvol_set_named(DVOL_LIST, MUSIC_NAME, 0, 0);
+		sleep_ms(120);
+	}
+	c->fm_hold = 0;
 	fm_mute(c->fm, 1);
 	c->fm_muted = 1;
 	if (LINEIN_DEC)
@@ -2356,7 +2472,7 @@ static s32 radio_on(struct ctx *c)
 {
 	u32 t;
 	snd_stop(c);
-	source_cap(c);
+	source_cap(c, S_RADIO);
 	zero(c->fm, sizeof c->fm);
 	c->fm[1] = 50;                  /* the bus delay Divoom's board file gives (0x60b6da5) */
 	fm_power(1);
@@ -2474,7 +2590,7 @@ static s32 menu_row_h(struct ctx *c, struct menu *m, s32 k)
 static void draw_menu(struct ctx *c, struct menu *m)
 {
 	u8 *fb = backbuf(c);
-	s32 k, y, y0, bottom = H - (m->foot ? 12 : 0) - (m->hint ? 11 : 0);
+	s32 k, y, y0, bottom = H - (m->foot ? 12 : 0) - (m->hint ? 11 : 0) - (m->hint2 ? 10 : 0);
 	fill(fb, 0, 0, W, H, C_BLACK);
 	y0 = wrap(0, 0, 0, m->title, 0, 19, 2) > 1 ? 23 : 13;
 	wrap(fb, 4, 3, m->title, C_ACCENT, 19, 2);
@@ -2512,6 +2628,10 @@ static void draw_menu(struct ctx *c, struct menu *m)
 		fill(fb, 0, y, W, 1, C_DIM);
 		text_cut(fb, 4, y + 3, m->hint, C_GREY, 1, 25);
 		y += 11;
+	}
+	if (m->hint2) {
+		text_cut(fb, 4, y + 1, m->hint2, C_GREY, 1, 25);
+		y += 10;
 	}
 	if (m->foot) {
 		fill(fb, 0, y, W, 1, C_DIM);
@@ -2561,6 +2681,7 @@ static s32 menu_wait(struct ctx *c, s32 *redraw)
 static void notice(struct ctx *c, const char *big, const char *l1, const char *l2)
 {
 	u32 t = now();
+	flush(c);
 	message(c, big, l1, l2);
 	while (now() - t < 3000) {
 		housekeeping(c);
@@ -2570,6 +2691,7 @@ static void notice(struct ctx *c, const char *big, const char *l1, const char *l
 			message(c, big, l1, l2);
 		nap();
 	}
+	flush(c);
 }
 
 /*
@@ -2582,6 +2704,7 @@ static s32 lib_wait(struct ctx *c, s32 kind)
 {
 	s32 n, shown = 2, redraw = 0;
 	u32 t = 0;
+	flush(c);
 	for (;;) {
 		if (!t || now() - t >= 1000) {
 			n = lib_want(c, kind);
@@ -2598,17 +2721,20 @@ static s32 lib_wait(struct ctx *c, s32 kind)
 			}
 			if (shown != n) {
 				const char *what = kind == L_MUSIC ? "A MUSIC FOLDER" : "A VIDEOS FOLDER";
+				const char *back = "ANY KEY: BACK TO HOME";
 				if (n)
-					message(c, "INSERT CARD", "MICROSD CARD WITH", what);
+					message3(c, "INSERT CARD", "MICROSD CARD WITH", what, back);
 				else if (kind == L_MUSIC)
-					message(c, "NO MUSIC", "PUT A FOLDER PER ALBUM", "IN MUSIC ON THE CARD");
+					message3(c, "NO MUSIC", "PUT A FOLDER PER ALBUM", "IN MUSIC ON THE CARD", back);
 				else
-					message(c, "NO VIDEOS", "PUT A FOLDER PER SHOW", "IN VIDEOS ON THE CARD");
+					message3(c, "NO VIDEOS", "PUT A FOLDER PER SHOW", "IN VIDEOS ON THE CARD", back);
 				shown = n;
 			}
 		}
-		if (menu_wait(c, &redraw) != A_NONE)
+		if (menu_wait(c, &redraw) != A_NONE) {
+			flush(c);
 			return 0;
+		}
 		if (redraw)
 			shown = 2;
 		redraw = 0;
@@ -2631,7 +2757,7 @@ static const char *const months[] = { "JAN", "FEB", "MAR", "APR", "MAY", "JUN",
 static s32 saver(struct ctx *c)
 {
 	u8 keep = c->bright;
-	u32 drawn = 0;
+	u32 drawn = 0, key = c->key_ms;
 	s32 a;
 	if (keep > SAVER_DIM)
 		c->bright = SAVER_DIM;
@@ -2639,7 +2765,8 @@ static s32 saver(struct ctx *c)
 		u32 t = now();
 		housekeeping(c);
 		a = next_action(c);
-		if (a != A_NONE)
+		/* also the key that only stopped the sleep timer (next_action) */
+		if (a != A_NONE || c->key_ms != key)
 			break;
 		if (!drawn || t - drawn >= 5000 || warn_due(c)) {
 			u8 *fb = backbuf(c);
@@ -2678,8 +2805,7 @@ static s32 saver(struct ctx *c)
 		}
 		nap();
 	}
-	c->k.kt = c->k.kh;              /* the rest of that key press is not for the screen behind */
-	c->rep_n = 0;
+	flush(c);                       /* the rest of that key press is not for the screen behind */
 	c->bright = keep;
 	c->key_ms = now();
 	return a == A_VOLUP || a == A_VOLDN || a == A_MUTE ? a : A_NONE;
@@ -2724,6 +2850,8 @@ static void music_screen(struct ctx *c)
 {
 	s32 a, redraw = 1, item = -1;
 	u32 drawn = 0;
+	flush(c);
+	c->no_rep = 1;
 	while (c->s_kind == S_MUSIC) {
 		if (redraw || item != c->s_item || now() - drawn >= 500) {
 			draw_playing(c);
@@ -2757,9 +2885,13 @@ static void music_screen(struct ctx *c)
 				music_step(c, 1);
 			break;
 		case A_BACK:
+			c->no_rep = 0;
+			flush(c);
 			return;
 		}
 	}
+	c->no_rep = 0;
+	flush(c);
 	if (c->s_bad >= 3) {
 		c->s_bad = 0;
 		notice(c, "CAN'T PLAY", "THESE FILES ARE NOT", "MUSIC THE SPEAKER KNOWS");
@@ -2846,8 +2978,10 @@ static void music(struct ctx *c)
 			case A_OK: case A_RIGHT:
 				if (!track_mark(c, c->lb->sel)) {
 					c->s_bad = 0;
-					if (c->s_kind != S_MUSIC)
-						source_cap(c);      /* music after something else, or after nothing */
+					if (c->s_kind != S_MUSIC) {
+						snd_stop(c);
+						source_cap(c, S_MUSIC);     /* music after something else, or after nothing */
+					}
 					music_play(c, ep_video(c, c->lb->sel));
 				}
 				music_screen(c);
@@ -2896,6 +3030,7 @@ static void sleep_sounds(struct ctx *c)
 	m.top = c->noise_top;
 	m.name = sleep_row;
 	m.mark = sleep_mark;
+	flush(c);
 	for (;;) {
 		if (redraw || (c->sleep_end && now() - drawn >= 5000)) {
 			draw_menu(c, &m);
@@ -2916,7 +3051,8 @@ static void sleep_sounds(struct ctx *c)
 			} else if (sleep_mark(c, m.sel)) {
 				snd_stop(c);
 			} else {
-				source_cap(c);          /* each sound is as loud as it was made */
+				snd_stop(c);
+				source_cap(c, S_NOISE);
 				noise_play(c, c->noise_id[m.sel - 1]);
 			}
 			break;
@@ -2930,16 +3066,21 @@ static void sleep_sounds(struct ctx *c)
 
 /* ---------- radio ---------- */
 
-/* The rows: "off" first, where it is one step from anywhere (up from the
- * top goes to the bottom); the saved stations; "save" while the station that
- * is on is not one of them; "scan". */
-static s32 radio_extra(struct ctx *c) { return radio_find(c, c->fm_freq) < 0 && c->fm_n < FM_MAX; }
+/* The rows: "turn on" or "turn off" first, where it is one step from
+ * anywhere (up from the top goes to the bottom); the saved stations; "save"
+ * while the station that is on is not one of them; "scan". With the radio
+ * off and no station saved, "scan" comes first: it is what to do. */
+static s32 radio_is_on(struct ctx *c) { return c->s_kind == S_RADIO; }
+static s32 radio_extra(struct ctx *c) { return radio_is_on(c) && radio_find(c, c->fm_freq) < 0 && c->fm_n < FM_MAX; }
+static s32 radio_bare(struct ctx *c) { return !radio_is_on(c) && !c->fm_n; }
 
 static const char *radio_row(struct ctx *c, s32 i)
 {
 	char *e;
+	if (radio_bare(c))
+		return i ? "TURN RADIO ON" : "SCAN FOR STATIONS";
 	if (i == 0)
-		return "RADIO OFF";
+		return radio_is_on(c) ? "TURN RADIO OFF" : "TURN RADIO ON";
 	if (--i < c->fm_n) {
 		freq_str(c->tmp, c->fm_pre[i]);
 		return c->tmp;
@@ -2951,7 +3092,7 @@ static const char *radio_row(struct ctx *c, s32 i)
 	return c->tmp;
 }
 
-static s32 radio_mark(struct ctx *c, s32 i) { return i > 0 && i <= c->fm_n && c->fm_pre[i - 1] == c->fm_freq; }
+static s32 radio_mark(struct ctx *c, s32 i) { return radio_is_on(c) && i > 0 && i <= c->fm_n && c->fm_pre[i - 1] == c->fm_freq; }
 
 /* The frequency, large; how strong the station is; whether it is kept. */
 static s32 radio_head(struct ctx *c, u8 *fb, s32 y)
@@ -2959,6 +3100,11 @@ static s32 radio_head(struct ctx *c, u8 *fb, s32 y)
 	char t[16];
 	s32 x, i, bars = FM_RSSI / 12;
 	fill(fb, 0, y, W, 1, C_DIM);
+	if (!radio_is_on(c)) {
+		text(fb, 8, y + 5, "OFF", C_GREY, 3, 0);
+		text(fb, 8, y + 30, playing(c) ? "WHAT PLAYS STAYS ON" : "NOTHING IS PLAYING", C_GREY, 1, 0);
+		return y + 41;
+	}
 	freq_str(t, c->fm_freq);
 	x = text(fb, 8, y + 5, t, C_WHITE, 3, 0);
 	text(fb, x + 2, y + 19, "MHZ", C_GREY, 1, 0);
@@ -2986,8 +3132,9 @@ static void radio_scan(struct ctx *c)
 	for (i = 0; i < kept; i++)
 		keep[i] = c->fm_pre[i];
 	c->fm_n = 0;
-	fm_mute(c->fm, 1);
-	c->fm_muted = 1;
+	flush(c);
+	c->fm_hold = 1;                 /* muted until it is tuned again, whatever the knob does */
+	vol_apply(c);
 	for (f = FM_LOW; !done; f += 10) {
 		housekeeping(c);
 		if (c->s_kind != S_RADIO)
@@ -3015,7 +3162,11 @@ static void radio_scan(struct ctx *c)
 			c->fm_pre[i] = keep[i];
 		notice(c, done ? "NONE FOUND" : "STOPPED", "THE SAVED STATIONS", "ARE AS THEY WERE");
 	}
-	radio_tune(c, back);
+	flush(c);
+	if (c->s_kind == S_RADIO) {
+		ramp_start(c);              /* after that long a silence, up from 0 */
+		radio_tune(c, back);
+	}
 }
 
 /* Yes (1) or no to taking a saved station off the list. */
@@ -3026,6 +3177,7 @@ static s32 radio_ask(struct ctx *c, u32 f)
 	s32 a;
 	e = freq_str(l1, f);
 	scat(e, " MHZ");
+	flush(c);
 	message(c, "REMOVE?", l1, "PRESS: YES   OTHER: NO");
 	while (now() - t < 10000) {
 		housekeeping(c);
@@ -3037,49 +3189,75 @@ static s32 radio_ask(struct ctx *c, u32 f)
 	return 0;
 }
 
+/* Switches the radio on, at f when that is a frequency; says so when it
+ * will not start. */
+static s32 radio_start(struct ctx *c, u32 f)
+{
+	s32 r;
+	if (f)
+		c->fm_freq = (u16)f;
+	r = radio_on(c);
+	if (r > 0)
+		return 1;
+	if (r)
+		notice(c, "NO RADIO", "ITS SOUND DID", "NOT START");
+	else
+		notice(c, "NO RADIO", "THE FM CHIP DID", "NOT ANSWER");
+	flush(c);
+	return 0;
+}
+
 /*
- * The radio. Up and down move through the rows, press on a saved station
- * tunes to it, left and right tune by hand, press held on a saved station
- * takes it off the list (after asking). Back leaves with the radio on, as
- * music stays on; "RADIO OFF", the first row, stops it.
+ * The radio. It opens as it was left: off (and whatever plays goes on) until
+ * "turn radio on", a station or the scan is pressed. Up and down move
+ * through the rows, press on a saved station tunes to it, left and right
+ * tune by hand, press held on a saved station takes it off the list (after
+ * asking). Back leaves with the radio as it is, as music stays on; "turn
+ * radio off", the first row, stops it.
  */
 static void radio(struct ctx *c)
 {
 	struct menu m;
-	s32 a, redraw = 1, i, r, st;
+	s32 a, redraw = 1, i, st, on;
 	radio_load(c);
-	if (c->s_kind != S_RADIO && (r = radio_on(c)) <= 0) {
-		if (r)
-			notice(c, "NO RADIO", "ITS SOUND DID", "NOT START");
-		else
-			notice(c, "NO RADIO", "THE FM CHIP DID", "NOT ANSWER");
-		return;
-	}
+	flush(c);
 	zero(&m, sizeof m);
 	m.title = "RADIO";
 	m.name = radio_row;
 	m.mark = radio_mark;
 	m.head = radio_head;
-	m.sel = c->fm_sel;
-	m.top = c->fm_top;
-	if (!m.sel)
+	m.sel = radio_is_on(c) ? c->fm_sel : 0;
+	m.top = radio_is_on(c) ? c->fm_top : 0;
+	if (!m.sel && radio_is_on(c))
 		m.sel = 1;                  /* the station that is on, or "save": never "off" by itself */
 	for (;;) {
-		if (c->s_kind != S_RADIO)
-			return;
-		m.n = c->fm_n + 2 + radio_extra(c);
+		on = radio_is_on(c);
+		m.n = radio_bare(c) ? 2 : c->fm_n + 2 + radio_extra(c);
 		if (m.sel >= m.n)
 			m.sel = m.n - 1;
-		st = m.sel - 1;             /* the station the row is, when 0 <= st < fm_n */
-		m.hint = m.sel == 0 ? "PRESS: SWITCH IT OFF" :
-		         st < c->fm_n ? "PRESS: PLAY  HOLD: REMOVE" : "< > TUNE   BACK: STAYS ON";
+		/* the station the row is, when 0 <= st < fm_n; the last row is the scan */
+		st = radio_bare(c) ? (m.sel ? -1 : c->fm_n + 1) : m.sel - 1;
+		m.hint = st < 0 ? (on ? "PRESS: SWITCH IT OFF" : "PRESS: SWITCH IT ON") :
+		         st < c->fm_n ? (on ? "PRESS: PLAY  HOLD: REMOVE" : "PRESS: PLAY IT") :
+		         on ? "< > TUNE" : "PRESS: FIND THE STATIONS";
+		m.hint2 = on ? "BACK: RADIO STAYS ON" : "BACK: LEAVE IT OFF";
 		if (redraw) {
 			draw_menu(c, &m);
 			redraw = 0;
 		}
-		c->want_hold = m.sel > 0 && st < c->fm_n;
+		c->want_hold = on && st >= 0 && st < c->fm_n;
 		a = menu_wait(c, &redraw);
 		c->want_hold = 0;
+		if (on != radio_is_on(c)) {
+			/* the sleep timer's fade is not what stops it, but a card
+			 * or a chip going may */
+			redraw = 1;
+			continue;
+		}
+		if (!on && a == A_RIGHT)
+			a = A_OK;
+		if (!on && a == A_LEFT)
+			a = A_BACK;
 		switch (a) {
 		case A_UP: case A_PREV:
 		case A_DOWN: case A_NEXT:
@@ -3095,19 +3273,29 @@ static void radio(struct ctx *c)
 					c->fm_pre[i] = c->fm_pre[i + 1];
 				radio_save(c);
 			}
+			flush(c);
 			redraw = 1;
 			break;
 		case A_OK:
-			if (m.sel == 0) {
-				snd_stop(c);
-				return;
+			if (st < 0) {
+				if (on) {
+					snd_stop(c);
+					m.sel = 0;
+				} else if (radio_start(c, 0)) {
+					/* to the station that is on, or to "save" */
+					i = radio_find(c, c->fm_freq);
+					m.sel = i >= 0 ? i + 1 : c->fm_n + 1;
+				}
 			} else if (st < c->fm_n) {
-				radio_tune(c, c->fm_pre[st]);
-			} else if (st == c->fm_n && radio_extra(c)) {
+				if (on)
+					radio_tune(c, c->fm_pre[st]);
+				else
+					radio_start(c, c->fm_pre[st]);
+			} else if (on && st == c->fm_n && radio_extra(c)) {
 				radio_add(c, c->fm_freq);
 				radio_save(c);
 				m.sel = radio_find(c, c->fm_freq) + 1;
-			} else {
+			} else if (on || radio_start(c, 0)) {
 				radio_scan(c);
 				m.sel = 1;
 			}
@@ -3130,6 +3318,7 @@ static void library(struct ctx *c)
 	s32 a, n, list = 0, redraw = 1;
 	u32 poll = now();
 	c->lb->sel = 0;
+	flush(c);
 	for (;;) {
 		lib_use(c, L_VIDEO);
 		if (c->lb->kind != L_VIDEO || c->lb->nv <= 0)
@@ -3221,6 +3410,7 @@ static s32 home(struct ctx *c)
 	m.name = home_row;
 	m.mark = home_mark;
 	m.big = 1;
+	flush(c);
 	for (;;) {
 		if (redraw || now() - drawn >= 5000) {
 			const char *what = playing(c);
@@ -3312,6 +3502,10 @@ void player_main(void *arg)
 	c->lvl = -1;
 	c->saved = -1;
 	c->ramp = VOL_MAX;
+	c->src = 4;
+	for (n = 0; n < 5; n++)
+		c->src_vol[n] = -1;
+	bt_off();
 	c->start_ms = now();
 	c->key_ms = c->start_ms;
 	c->house_ms = c->start_ms;

@@ -56,8 +56,9 @@ has none or an older one), `--card` picks the card when more than one is in.
 
 ## Controls
 
-The knob is always the volume and its press is always mute. The joystick's
-press chooses. A long press of the other button switches off.
+The knob is always the volume and its press is always mute (held, too). The
+joystick's press chooses. Holding the power button (the other button)
+switches off; nothing else does.
 
 | Control | Shelf and lists of videos | Video playing |
 | --- | --- | --- |
@@ -67,8 +68,11 @@ press chooses. A long press of the other button switches off.
 | Joystick up / down | move (up on the shelf: home) | previous / next video |
 | Joystick left / right | previous / next show; in a list: back / play | back / forward 10 s |
 | Joystick press | open / play | pause / resume |
-| Other button | back (on the shelf: home) | back to the list |
-| Long press | power off | power off |
+| Power button | back (on the shelf: home) | back to the list |
+| Power button, held | power off | power off |
+
+Holding up or down while a video or a track plays is one step, not several;
+holding left or right goes on skipping.
 
 The bar at the bottom shows play/pause, time and volume; it appears for a
 moment after any control and stays while paused.
@@ -78,18 +82,29 @@ Home: Videos, Music, Radio, Sleep sounds.
 | Control | Home and lists | Music playing | Sleep sounds | Radio |
 | --- | --- | --- | --- | --- |
 | Joystick up / down | move | previous / next track | move | move |
-| Joystick left / right | back / open | back / forward about 9 s | back | tune 0.1 MHz |
-| Joystick press | open | pause / resume | start / stop; first row: timer | station: tune to it; other rows: off (the first), save, scan |
-| Joystick press, held | | | | on a station: remove it (asks first) |
-| Other button | back | back (music goes on) | back (sound goes on) | home (radio goes on) |
+| Joystick left / right | back / open | back / forward about 9 s | left: back; right: the same as press | radio on: tune 0.1 MHz; off: back / the same as press |
+| Joystick press | open | pause / resume | start / stop; first row: timer | first row: radio on / off; station: tune to it (switching on if needed); save; scan |
+| Joystick press, held | | | | on a station, radio on: remove it (asks first) |
+| Power button | back | back (music goes on) | back (sound goes on) | home (the radio stays as it is) |
+
+Opening Radio does not switch it on: what plays goes on until you press
+"TURN RADIO ON", a station or the scan. With no station saved, "SCAN FOR
+STATIONS" is the first row.
 
 Music, a sleep sound or the radio plays on in the menus and while you look
-through the videos; it stops when a video starts. Anything new you start is
-never louder than level 4, whatever the knob was at.
+through the videos; it stops when a video starts. Videos, music, radio and
+sleep sounds each keep their own level until the speaker is switched off;
+the first time you start each of them it is never louder than level 4,
+whatever the knob was at. Every sound comes up from silence a level at a
+time.
+
+A video longer than about 70 minutes (2 GiB on the card) is put on the card
+in parts, "Name (Part 1)" and so on, which play one after the other.
 
 The sleep timer (off, 15, 30, 60, 90 minutes) shows its time left on the
 screens. In its last minute the screen says so and the sound fades; a key
-then keeps the speaker on (a turn of the knob is only the volume). Otherwise
+then keeps the speaker on and wakes the screen (a turn of the knob is only
+the volume). Otherwise
 it switches off, also during a video.
 After two minutes without a key, outside a video, the screen dims and shows
 the time; the knob still works there, any other key only wakes the screen.

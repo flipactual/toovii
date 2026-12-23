@@ -397,6 +397,124 @@ above, this is current.
 - **Radio rows.** "RADIO OFF" is the first row; the screen opens on the
   second, so a press never switches off by accident, and from any list
   "off" is one step up from the top.
+  (v25: the row is "TURN RADIO OFF" / "TURN RADIO ON", see round 3.)
+
+## Review round 3 (v25)
+
+### What Divoom's own task can still do by itself
+
+Only the screen task is ours. Divoom's main task ("divoom-main", entry
+0x606a366, made at 0x602538c) still runs every 10 ticks and calls
+0x606997a (at 0x606a3a2), which runs the alarm, sleep-aid, countdown and
+power state machines. What that can sound or switch on, and what v25 does
+about each (all in `mkplayer.py`, list `QUIET`; every new encoding is one
+Divoom's code uses itself, and `mkplayer.py` refuses if the old bytes
+differ):
+
+| What | Where | v25 |
+| --- | --- | --- |
+| Alarm rings: tone 44 or the chosen one for 900 s through 0x6027734. Tones 10–45 ignore the voice setting (0x6027682). | The RTC alarm event (0x6056b9c, type 4, 0x414C4D00) -> 0x602b58a -> 0x6026d4c -> `divoom_alarm_ctrl_active` 0x605d2b2 sets the state byte [Divoom+3861] to 1; the state machine 0x60692fa then calls `divoom_alarm_ctrl_start_alarm` 0x60688d2 (0x6069328, 0x60693c4) -> 0x605d54e | 0x605d2b2 `7504` -> `8000` (rts): the state never leaves 0. 0x60688d2 `7904` -> `8000` as well. Both callers ignore the result. With the state never 2 or 3, the re-ring at 0x606937a and 0x60694bc cannot be reached. |
+| The RTC alarm is set for the next alarm, also at power-off (0x604f41e, 0x604f470 -> 0x604ad38), which is what would switch the speaker on at alarm time | 0x604ad38 | 0x604ad3e `1457` -> `1497`: always the branch for "no alarm" (0x604adae: `0x604ad18(0)`, alarm off) |
+| Sleep aid starts its sound (0x6027734 or 0x605d4f8) | state [Divoom+1876] = 1 -> 0x6069542 -> 0x60689dc; also 0x606b040 | 0x60689dc `7404` -> `8000`. The state is zeroed at start (0x604c512) and only menu or app handlers set it, so this is a second lock. |
+| Switch to Bluetooth mode after 1800 s with nothing playing, when the app id [Divoom+22] is 5 | 0x60690f2..0x6069124 -> 0x6026084(0) | 0x6069112 `00ec4620` -> `24874620`: always the "not yet" branch (0x60691a2) |
+| Bluetooth made discoverable or connectable; BLE advertising | `hci_discoverable_control` 0x614b55e, `hci_connectable_control` 0x614210c (the only two senders of Write_Scan_Enable, through 0x6170036); `ble_adv_enable` 0x6002340 (the only user of op 1 of 0x61404a0) | 0x614b570 and 0x614211e `8041` -> `8040`: the bit can only be cleared. 0x6002344 `0416` -> `4420` (r4 = 0): it only disables. So there is no window: from the first instruction nothing in this firmware can switch them on. The loader's `idle()` and the player (first pass, then every 2 s, then 10 s) still call all three with 0. |
+| Power-on tone | 0x60672e8 | skipped when the voice byte is 0 (0x60276b0), which is saved as 0 since v23 |
+| Power-off and flat-battery voice (tones 9, 49), prompts 0 and 8, tone 46 | 0x6067696, 0x6029078, 0x60277b2, 0x6068fd6 | governed by the voice byte: level 0. 0x6027734 itself is not patched: the flat-battery power-off waits for its end callback. |
+| Countdown tool (tone 41, 5 s, ignores the voice byte) | 0x60696ae, when [Divoom+720] status is 1 | set only from Divoom's menu or app: not reachable (no Divoom screen, keys go to the player, Bluetooth off). Not patched. |
+| Focus timer (ids 0x20000001+n) | 0x6069eea, 0x6069f42 when [[Divoom+804]+480] is not 0 | the same |
+| White-noise countdown | 0x6068810 | only counts down to a power-off, and only in app 14 |
+| Idle power-off | 0x6069228 -> 0x60661fa, counter [[Divoom+736]+12] against the setting [config+332] | the player and the loader zero the counter every second (`IDLE_STATE[3]`), as before |
+| Hourly chime | — | none in this firmware (no string, no path) |
+| Charger, card, battery-low, Bluetooth-connect tones | — | none found outside the prompt wrappers above (voice byte); the event handlers were not each traced |
+| Wi-Fi | — | no driver or network stack in app.bin (no ssid/wpa/lwip/dhcp/sdio strings); only Divoom's app-protocol command names |
+
+The alarm list is not in the flash dump: it is read from
+`storage/sd0/C/divoom_alarm_config.cfg` in the speaker's own storage
+(0x604d28c, string at 0x60c51da). `~/fullstock-0-1FE000.bin` holds no alarm
+text at all, so whether this speaker has an alarm stored is not known
+offline; with the patches it does not matter.
+
+The v25 image differs from stock in exactly: the two header CRC pairs, the
+five v21 patches, the two loader parts, and the eight above (checked with
+the reviewer's `fdiff.py`).
+
+### The watchdog and a large card
+
+`wdt_clear` is 0x6001824. The main watchdog is set up at 0x6021022 with
+index 14 of the table at 0x60b6198: 16.4 s. (The P11 side has its own, whose
+time is in its own firmware; unfed, the speaker reset "a few seconds" into a
+video in p2.) The stock scan feeds it itself: `fscan` 0x6155436 -> fat op
++80 -> 0x615aeaa, whose loop calls the feed (0x601faba) for every directory
+entry at 0x615af36; `fselect` goes through the same loop. So the number of
+files and folders cannot starve it. The player's own sort feeds it every
+32 entries. The test program now measures the longest unfed time: 45 ms on
+the big card (230 folders, 700 tracks).
+
+What does not feed it is the stock seek (no feed in 0x6159de0), and the
+player seeks to a video's sound at the end of the file on every start and
+skip. The test program charges 1 ms a megabyte walked (a guess, on the slow
+side): 2.3 s for a file of 2 GiB, the longest gap in all scripts. Not timed
+on the speaker; the 1.7 GiB episodes played on p20 without a reset.
+
+### TOOVII.BIN
+
+- **Paused video started again** (3): `begin_at` ramps whenever the sound
+  starts from silence (the video's start, a pause's end, Up or a triple
+  press while paused, the sound having ended), and `audio_start` when
+  finding the place took 250 ms or more.
+- **Radio hold** (4): `fm_hold` keeps the chip muted through a scan and a
+  retune whatever `vol_apply` is called for (the ramp's ticks were what
+  unmuted it). After a scan the level comes up from 0.
+- **Repeats** (5, 6): on the video and track screens only left and right
+  repeat (held, or pushed two or three times). A press is never repeated.
+  The key queue and any repeat are dropped whenever the screen changes.
+- **Radio screen** (7): opens with the radio as it was. Off: "TURN RADIO
+  ON", the stations (press one: on, at that station), "SCAN FOR STATIONS";
+  with no station saved the scan is the first row. What plays stops only in
+  `radio_on`.
+- **Power-off** (8): IO long press with value 1 only (player and loader).
+  The knob's press held is a mute.
+- **Levels** (9, 12): `src_vol[]` keeps a level for videos, music, radio
+  and sleep sounds for as long as the speaker is on; the first use of each
+  is capped at 4. Leaving a video for the shelf ends "the next video is not
+  new". With nothing playing the knob moves the level of what played last.
+  This is where items 9 and 12 of the review pull apart: a video chosen
+  again after browsing comes back at the level videos were left at, not at
+  4, because that is what "remember the last level per source" means; its
+  first use is at 4 at most, and it always ramps.
+- **Noise loudness** (12): four converted episodes measure -24.4 to
+  -24.8 LUFS (BS.1770; mean RMS -27.5 to -27.9 dB, peaks -3.5 to -8.1 dB).
+  v24 noise: white -22.8, pink -25.3, brown -35.2 LUFS. v25: white -24.6
+  (x13/256), pink -24.6 (x13/512), brown -25.7 (x3/4, 9.5 dB up; RMS
+  -19.3 dB, peak -7.6 dB, cannot clip). "-57 dBFS at the cap" was the level
+  after the volume curve at 4, which takes the same 28 dB off a video.
+  Divoom's own sleep sounds and the radio are not measured (trim 0).
+- **Radio off** (13): stage to 0, 120 ms, then the chip's mute and the
+  stream.
+- **Knob** (14): clicks up are kept and taken one every 40 ms; down is at
+  once and drops any still waiting.
+- **Long videos** (10): the player refuses a file whose pictures or sound
+  reach past byte 0x7fffffff ("TOO LONG / ADD IT AGAIN: TOOVII-ADD");
+  one that ends exactly there plays. `toovii-add` writes a video that
+  would be over 2046 MiB (about 70 minutes at 12 fps) as "Name (Part n)",
+  cutting the sound on MP3 frames (made without a bit reservoir); a loose
+  video's parts go in a folder of their own so they play in a row.
+- **Screens** (15): MUTE mark on a video once the bar is gone; "UP: HOME"
+  on the shelf; a second hint line on the radio ("BACK: RADIO STAYS ON" /
+  "BACK: LEAVE IT OFF"); a key in the sleep timer's last minute also wakes
+  the screensaver; the no-card and empty-folder screens say "ANY KEY: BACK
+  TO HOME".
+
+### The test program
+
+New refusals: a stream that opens above level 0 after 300 ms of silence
+(LOUD REOPEN, radio too); a kind of sound heard above 4 on its first use, or
+above what the knob has since added (LOUD CAP); a Bluetooth call that
+switches on; 4 s without feeding the watchdog. It counts the player's
+blocks of memory and open files (six rounds of everything leave what one
+round leaves: 3 blocks, 0 files), and its clock rolls months and years.
+New scripts: v5, v6, v7, v9, k2, k3, k4, r10, u1, u2, m0, m1, b2, l-knob,
+`parts.py`; sheet `n-round3.png`.
 
 ## Offline evidence
 
@@ -406,7 +524,7 @@ STOPPED screen and "TOOVII!"), `n-home-music.png`, `n-music2.png`,
 `n-sleep.png`, `n-radio.png`, `n-radio2.png`.
 
 `check-wav.py` on what the test decoder was fed: white 0.0, pink -3.5, brown
--6.0 dB per octave, 28–29 dB below full scale, both channels equal; the PCM
+-6.0 dB per octave, both channels equal (levels: round 3); the PCM
 wrap is sample-exact over 3.6 loops. The MP3 loop is byte-exact over 6 turns
 (`checks.py`, against the frames the fixture was made from).
 
@@ -444,6 +562,21 @@ sound still on or with Divoom's voices on.
     other keys of the same scanner do); if not, a station cannot be removed
     on the speaker (it can still be edited on the Mac). That its double and
     triple events are 4 and 5 as the knob's are.
-12. The voice setting byte staying 0 between our writes.
+12. The voice setting byte staying 0 between our writes. It covers Divoom's
+    prompts only (tone ids under 10 and 46–49): tones 10–45 and 240 ignore
+    it, which is why the alarm is patched out in v25.
 13. That the clock holds the right time; backlight at 10 % readable and not
     flickering; text sizes on the real panel.
+14. v25's eight new patches have not run: that the RTC alarm event really
+    comes through 0x602b58a, that nothing else needs `ble_adv_enable(1)` or
+    the scan bits to boot, and that a paired phone is not called by the
+    speaker itself at power-on (an outgoing connection: there is an
+    "auto_connect_flag" and a connect-by-address case near 0x614b9e4 whose
+    sender was not traced; the patches and bt_off only stop incoming ones).
+15. Which app id Divoom's task is in under the player ([Divoom+22]); the
+    30-minute switch to Bluetooth mode is patched out whatever it is.
+16. How long the stock seek takes to the end of a 2 GiB file, against the
+    watchdog (it does not feed it).
+17. That noise at these gains sounds as loud as talk on this speaker: the
+    match is by BS.1770 on the samples, not by ear, and a small speaker
+    gives brown noise's bass less than the measure assumes.

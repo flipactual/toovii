@@ -101,6 +101,13 @@ static s32 idle(struct keyq *k, u32 bright, u32 ticks)
 {
 	u32 msg[32];
 	s32 off = 0;
+	/* Bluetooth cannot be switched on in this firmware (mkplayer.py); it
+	 * is switched off all the same, on every screen of the loader. Safe
+	 * before its stack is up: the two HCI calls only post to its task
+	 * (0x61646b8), and the BLE one gives up at 0x61404b0. */
+	hci_discoverable_control(0);
+	hci_connectable_control(0);
+	ble_adv_enable(0);
 	while (ticks--) {
 		wdt_clear();
 		while (os_taskq_accept(32, msg) == 13)
@@ -116,7 +123,8 @@ static s32 idle(struct keyq *k, u32 bright, u32 ticks)
 		while (k->kt != k->kh) {
 			u32 q = k->kq[k->kt];
 			k->kt = (k->kt + 1) & 15;
-			if (q >> 16 == K_IO && ((q >> 8) & 0xff) == E_LONG)
+			/* the power button held; the knob's press held is not it */
+			if (q >> 16 == K_IO && ((q >> 8) & 0xff) == E_LONG && (q & 0xff) == 1)
 				off = 1;
 			else if (!off && ((q >> 8) & 0xff) == E_CLICK)
 				off = 2;

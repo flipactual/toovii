@@ -30,6 +30,19 @@ What it changes in app.bin (addresses are virtual, file offset + 0x6000100):
   0x6049566  returns at once: it queues a job for the ui task and waits for
              it forever, and the player never runs those jobs
   0x60016ba  the key scanner hands every key event to the player first
+  and what Divoom's main task, which still runs, could do by itself (QUIET):
+  0x605d2b2  an alarm never becomes active ("rts"; from the RTC's alarm
+             event, 0x602b58a)
+  0x60688d2  and never starts ringing (tone 44 for 900 s, which no volume
+             setting silences): "rts"
+  0x604ad3e  the RTC alarm is never set, so the speaker does not switch
+             itself on for one: always the "no alarm" branch
+  0x60689dc  the sleep aid never starts its sound ("rts")
+  0x6069112  no change to Bluetooth mode after 30 minutes without sound:
+             always the "not yet" branch
+  0x614b570, 0x614211e  hci_discoverable_control and hci_connectable_control
+             can only clear their bit, whatever they are asked
+  0x6002344  ble_adv_enable only ever disables
 Then it fixes the app and header CRCs and re-encrypts, like Divoom's tools.
 """
 import argparse
@@ -63,6 +76,21 @@ REGIONS = {
     (0x602D8EC, 0x602D95C): "df24555957096ed3996d1ba0ca6cadb7e881f8c5",
 }
 
+
+
+# Old bytes, new bytes: every encoding here is one Divoom's own code uses
+# ("8000" rts; "1497" goto +110 at 0x60072ce; "2487" goto +142 at 0x6007ca4;
+# "8040" if (r0 != 0) goto +0 at 0x60a8212; "4420" r4 = 0 at 0x60002fa).
+QUIET = [
+    (0x605D2B2, bytes.fromhex("7504"), bytes.fromhex("8000")),
+    (0x60688D2, bytes.fromhex("7904"), bytes.fromhex("8000")),
+    (0x604AD3E, bytes.fromhex("1457"), bytes.fromhex("1497")),
+    (0x60689DC, bytes.fromhex("7404"), bytes.fromhex("8000")),
+    (0x6069112, bytes.fromhex("00ec4620"), bytes.fromhex("24874620")),
+    (0x614B570, bytes.fromhex("8041"), bytes.fromhex("8040")),
+    (0x614211E, bytes.fromhex("8041"), bytes.fromhex("8040")),
+    (0x6002344, bytes.fromhex("0416"), bytes.fromhex("4420")),
+]
 
 def goto4(pc, target):
     """4-byte pi32v2 'goto' (pc-relative, +-4 MB)."""
@@ -127,7 +155,7 @@ def main():
         (0x6020EB2, bytes.fromhex("80ffde5d11fa"), call6(0x6020EB2, syms["lim_hook"])),
         (0x6049566, bytes.fromhex("7904"), bytes.fromhex("8000")),
         (0x60016BA, bytes.fromhex("6888bfea"), goto4(0x60016BA, syms["key_hook"])),
-    ]
+    ] + QUIET
     for va, old, new in edits:
         o = APP + va - VA
         if bytes(fw[o:o + len(old)]) != old:
