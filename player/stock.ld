@@ -43,3 +43,24 @@ fselect = 0x61554e6;           /* (scan, 5 = by number, n from 1): an open file 
 fget_name = 0x615520a;         /* (file, buffer, length) */
 fget_path = 0x6155618;         /* (file, scan, 2048-byte buffer) */
 pc_limit1 = 0x136c96;          /* (low, high): the RAM range code may run in, RAM code */
+/* music, sleep sounds, radio, screensaver (findings/07) */
+fwrite = 0x615502a;            /* (file, buffer, length) */
+flen = 0x61550b4;              /* (file) */
+dec_play_time = 0x6192726;     /* audio_decoder_get_play_time(decoder) */
+dec_pause = 0x619237a;         /* audio_decoder_pause(decoder) */
+dec_start = 0x6192392;         /* audio_decoder_start(decoder) */
+mix_ch_pause = 0x61962f0;      /* audio_mixer_ch_pause(channel, 1 or 0) */
+rtc_now = 0x6022da8;           /* (struct sys_time *) */
+fm_init = 0x60008d4;
+fm_close = 0x60009d8;
+fm_set_fre = 0x6000ad2;
+fm_mute = 0x6000b72;
+fm_read_id = 0x6000b9a;
+soft_iic_init = 0x61860d8;
+fm_power = 0x60982d8;
+fm_amp = 0x60982ba;
+linein_close = 0x605410e;
+clock_add = 0x6027f94;
+dec_add_wait = 0x6191f62;      /* audio_decoder_task_add_wait(task, wait) */
+out_channels = 0x6022094;
+linein_wait = 0x60588d8;

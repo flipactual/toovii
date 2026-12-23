@@ -50,9 +50,10 @@ static int ejected;
 static unsigned long long now_us;
 static u8 screen[160 * 128 * 2];
 static unsigned long long dma_end;
-struct hdec { u32 type; void *evt; void *hdl; const void *ops; };
+struct hdec { u32 type; void *evt; void *hdl; const void *ops; u32 total; };
 struct dvol;
-struct fdec { struct hdec *dec; u32 flag; FILE *file; struct dvol *stage; int opened; };
+struct fdec { struct hdec *dec; u32 flag; FILE *file; struct dvol *stage; int opened;
+	int paused, mix_paused, ended; u32 rate, data; long long peak, sumsq, nsamp; };
 static struct fdec *active;
 static u32 heard(void);
 int player_key(void *e);
@@ -78,7 +79,12 @@ void os_time_dly(u32 ticks)
 static const char *map(const char *path)
 {
 	static char buf[512];
-	const char *p = "storage/sd1/C/";
+	const char *p = "storage/sd1/C/", *q = "storage/sd0/D/";
+	/* the speaker's own storage: the folder HOST_SD0 names, card or no card */
+	if (!strncmp(path, q, strlen(q)) && getenv("HOST_SD0")) {
+		snprintf(buf, sizeof buf, "%s/%s", getenv("HOST_SD0"), path + strlen(q));
+		return buf;
+	}
 	if (ejected || strncmp(path, p, strlen(p)))
 		return 0;
 	snprintf(buf, sizeof buf, "%s/%s", card, path + strlen(p));
@@ -89,7 +95,31 @@ void *h_fopen(const char *path, const char *mode)
 {
 	const char *m = map(path);
 	now_us += 3000;
-	return m ? fopen(m, "rb") : 0;
+	if (strcmp(mode, "r") && strcmp(mode, "w+")) {
+		printf("BAD OPEN MODE\n");
+		exit(1);
+	}
+	if (m && !strcmp(mode, "w+")) {
+		if (strncmp(path, "storage/sd1/C/", 14) || strchr(path + 14, '/') || getenv("HOST_READ_ONLY"))
+			return 0;
+		printf("write %s\n", path);
+	}
+	return m ? fopen(m, mode[0] == 'w' ? "w+b" : "rb") : 0;
+}
+
+int h_fwrite(void *f, const void *buf, u32 len)
+{
+	now_us += len + 3000;
+	return ejected ? 0 : (int)fwrite(buf, 1, len, f);
+}
+
+int h_flen(void *f)
+{
+	long cur = ftell(f), size;
+	fseek(f, 0, SEEK_END);
+	size = ftell(f);
+	fseek(f, cur, SEEK_SET);
+	return (int)size;
 }
 
 /*
@@ -139,6 +169,20 @@ static int by_hash(const void *a, const void *b)
 	return x < y ? -1 : x > y;
 }
 
+static const char *scan_types;      /* "TVV" or "MP1MP2MP3...": three letters a type */
+static int wanted(const char *name)
+{
+	/* by the short name's extension: the first three letters after the last dot */
+	const char *dot = strrchr(name, '.');
+	size_t i;
+	if (!dot || dot == name || strlen(dot + 1) < 3)
+		return 0;
+	for (i = 0; i + 3 <= strlen(scan_types); i += 3)
+		if (!strncasecmp(dot + 1, scan_types + i, 3))
+			return 1;
+	return 0;
+}
+
 static void scan_dir(struct hscan *fs, const char *rel, u32 depth)
 {
 	char path[1024], *names[2048];
@@ -161,7 +205,7 @@ static void scan_dir(struct hscan *fs, const char *rel, u32 depth)
 			snprintf(path, sizeof path, "%s/%s/%s", fs->root, rel, names[i]);
 			if (stat(path, &st))
 				continue;
-			if (!pass && S_ISREG(st.st_mode) && len > 4 && !strcasecmp(names[i] + len - 4, ".tvv")) {
+			if (!pass && S_ISREG(st.st_mode) && len > 4 && wanted(names[i])) {
 				if (fs->count == fs->cap)
 					fs->e = realloc(fs->e, (fs->cap += 64) * sizeof *fs->e);
 				snprintf(fs->e[fs->count].dir, 512, "%s", rel);
@@ -184,7 +228,13 @@ void *fscan(const char *path, const char *args, u32 depth)
 	struct hscan *fs;
 	struct stat st;
 	now_us += 5000;
-	if (strcmp(args, "-tTVV -sn -r") || depth != 9) {
+	if (!strcmp(args, "-tTVV -sn -r"))
+		scan_types = "TVV";
+	else if (!strcmp(args, "-tMP1MP2MP3WMAWAVDTSFLAAPEM4AAACMP4AMR -sn -r"))
+		scan_types = "MP1MP2MP3WMAWAVDTSFLAAPEM4AAACMP4AMR";
+	else
+		scan_types = 0;
+	if (!scan_types || depth != 9) {
 		printf("BAD SCAN ARGUMENTS\n");
 		exit(1);
 	}
@@ -491,7 +541,20 @@ static void pushed(void *buf)
 
 static u32 area_px;
 void wdt_clear(void) {}
-int os_taskq_accept(int argc, u32 *argv) { (void)argc; (void)argv; return 0; }
+/* The decoder tells the task that started it of the end through that task's
+ * queue; the stock os_taskq_accept runs such a message itself. */
+static struct fdec *end_pending;
+int os_taskq_accept(int argc, u32 *argv)
+{
+	(void)argc; (void)argv;
+	if (end_pending) {
+		struct fdec *fd = end_pending;
+		end_pending = 0;
+		printf("audio end t=%llu\n", now_us / 1000);
+		((int (*)(void *, int, int *))fd->dec->evt)(fd, 9, 0);
+	}
+	return 0;
+}
 void imd_wait(void) { if (now_us < dma_end) now_us = dma_end; }
 void imd_area(u32 x0, u32 x1, u32 y0, u32 y1) { area_px = (x1 - x0 + 1) * (y1 - y0 + 1); }
 void imd_draw(void *buf)
@@ -518,6 +581,8 @@ static void save(const char *name)
 }
 
 /* ---- sound: a decoder that reads 16 KB/s through the player's file ops ---- */
+static int fm_linein, fm_level, fm_level_set;
+static void fm_audible(void);
 static s32 volume = 9;      /* Divoom's saved music level: louder than the player may start */
 void app_audio_set_volume(u8 st, s32 v, u8 fade)
 {
@@ -527,6 +592,11 @@ void app_audio_set_volume(u8 st, s32 v, u8 fade)
 	}
 	printf("divoom volume %d\n", v);
 	volume = v;
+	if (fm_linein) {
+		fm_level = v;
+		fm_level_set = 1;
+		fm_audible();
+	}
 }
 s32 app_audio_get_volume(u8 st) { return st == 1 ? volume : 16; }
 
@@ -613,20 +683,49 @@ static u32 heard(void)
 }
 
 struct ops { int (*read)(void *, void *, u32); int (*seek)(void *, int, int); int (*len)(void *); };
-static unsigned long long a_start, a_bytes;
+/* the start of the player's struct ahdl: base is not 0 only for a video's sound */
+struct ahead { FILE *f; u32 base, size, pos, fpos; };
+static unsigned long long a_start, a_played, a_paused_us, a_last_tick;
+static long long a_shift;       /* bytes skipped forward, or back when negative */
+static FILE *wav_dump;
+static void end_stats(struct fdec *fd);
+
+/*
+ * The stock decoder for a file (audio_dec_file_app). It opens the file it is
+ * named, so that file must exist; everything it reads then comes through the
+ * ops the player set. The type is the coding the player says the data is:
+ * one bit of the stock decoder list, or M4A with ALAC.
+ *  - MP3 and the rest: 16 000 bytes a second; the length is the file's.
+ *    Data that starts "BAD!" is something the decoder cannot make sense of:
+ *    the start fails (event 7), as audio_dec_app_start does at 0x61997ee.
+ *  - WAV: the 44-byte header is read and checked first; the rate is its
+ *    byte rate, and every sample is measured (peak and RMS are logged when
+ *    the stream stops; HOST_WAV_DUMP names a file that gets every byte).
+ * The end of the data is told to the player's task through its queue
+ * (os_taskq_accept), not from the decoder's own.
+ */
+static int s_read(void *f, void *buf, u32 len) { return (int)fread(buf, 1, len, f); }
+static int s_seek(void *f, int off, int orig) { return fseek(f, off, orig); }
+static int s_len(void *f) { return h_flen(f); }
+static const struct ops stock_ops = { s_read, s_seek, s_len };
 
 void *file_app_create(const char *name, u8 mix)
 {
 	struct fdec *fd;
 	const char *m = map(name);
-	if (!m)
+	FILE *f = m ? fopen(m, "rb") : 0;
+	printf("decoder file %s%s\n", name, f ? "" : " MISSING");
+	if (!f)
 		return 0;
 	fd = calloc(1, sizeof *fd);
 	fd->dec = calloc(1, sizeof *fd->dec);
-	fd->file = fopen(m, "rb");
-	fd->dec->hdl = fd->file;
+	fd->file = f;
+	fd->dec->hdl = fd->file;     /* the stock ops read the file itself, until others are set */
+	fd->dec->ops = &stock_ops;
 	return fd;
 }
+
+static u32 le32(const u8 *b) { return b[0] | b[1] << 8 | b[2] << 16 | (u32)b[3] << 24; }
 
 int file_app_open(void *p)
 {
@@ -634,12 +733,44 @@ int file_app_open(void *p)
 	void *entries[8] = { fd };      /* the decoder's own stage comes first */
 	struct { void **entry; u16 n, max; } list = { entries, 1, 8 };
 	int (*evt)(void *, int, int *) = (int (*)(void *, int, int *))fd->dec->evt;
-	if (fd->dec->type != 1 || fd->flag != 1) {
+	struct ops *o = (struct ops *)fd->dec->ops;
+	void *h = fd->dec->hdl;
+	u32 t = fd->dec->type;
+	u8 head[44];
+	int n, bad = 0;
+	if ((t != 1 && t != 2 && t != 4 && t != 0x200 && t != 0x800 && t != 0x1000 && t != 0x402000 &&
+	     t != 0x4000 && t != 0x8000) || fd->flag != 1) {
 		printf("BAD AUDIO SETUP\n");
 		exit(1);
 	}
+	if (active || fm_linein) {
+		printf("TWO DECODERS AT ONCE\n");
+		exit(1);
+	}
 	fd->opened = 1;
-	if (getenv("HOST_START_FAILS")) {   /* as 0x61997ee: no stream, event 7 */
+	memset(head, 0, sizeof head);
+	o->seek(h, 0, 0);
+	n = o->read(h, head, sizeof head);
+	o->seek(h, 0, 0);
+	fd->rate = 16000;
+	fd->data = (u32)o->len(h);
+	if (n >= 4 && !memcmp(head, "BAD!", 4))
+		bad = 1;
+	if (t == 4) {
+		if (n != 44 || memcmp(head, "RIFF", 4) || memcmp(head + 8, "WAVEfmt ", 8) || le32(head + 16) != 16 ||
+		    le32(head + 20) != 0x00020001 || le32(head + 32) != 0x00100004 || memcmp(head + 36, "data", 4) ||
+		    le32(head + 28) != le32(head + 24) * 4 || le32(head + 4) != le32(head + 40) + 36 ||
+		    le32(head + 40) + 44 != fd->data) {
+			printf("BAD WAV HEADER\n");
+			exit(1);
+		}
+		fd->rate = le32(head + 28);
+		printf("wav rate=%u seconds=%u\n", le32(head + 24), le32(head + 40) / fd->rate);
+		if (getenv("HOST_WAV_DUMP") && !wav_dump)
+			wav_dump = fopen(getenv("HOST_WAV_DUMP"), "wb");
+	}
+	fd->dec->total = fd->data / fd->rate;
+	if (getenv("HOST_START_FAILS") || bad) {   /* as 0x61997ee: no stream, event 7 */
 		printf("audio start fails t=%llu\n", now_us / 1000);
 		evt(fd, 7, 0);
 		fd->opened = 0;
@@ -656,19 +787,38 @@ int file_app_open(void *p)
 	}
 	evt(fd, 5, 0);
 	active = fd;
-	a_start = now_us;
-	a_bytes = 0; a_heard = 0;
-	printf("audio open t=%llu gain=%u\n", now_us / 1000, heard());
+	a_start = a_last_tick = now_us;
+	a_played = 0; a_heard = 0; a_shift = 0; a_paused_us = 0;
+	printf("audio open t=%llu type=%#x %s gain=%u\n", now_us / 1000, t, o == &stock_ops ? "its own file" : "the player's data", heard());
 	evt(fd, 6, 0);
 	return 1;
+}
+
+static void end_stats(struct fdec *fd)
+{
+	if (fd->nsamp) {
+		double rms = 0;
+		long long v = fd->sumsq / fd->nsamp, r = 0;
+		while ((r + 1) * (r + 1) <= v)
+			r++;
+		rms = (double)r;
+		printf("wav heard samples=%lld peak=%lld rms=%.0f\n", fd->nsamp, fd->peak, rms);
+		fd->nsamp = 0;
+	}
 }
 
 void file_app_stop(void *p)
 {
 	struct fdec *fd = p;
 	int (*evt)(void *, int, int *) = (int (*)(void *, int, int *))fd->dec->evt;
-	if (active == fd)
+	if (active == fd) {
+		if (heard() && !fd->paused)
+			printf("stopped at gain=%u\n", heard());
 		active = 0;
+	}
+	if (end_pending == fd)
+		end_pending = 0;
+	end_stats(fd);
 	if (fd->opened) {
 		int before = dvols;
 		evt(fd, 8, 0);              /* then the stream is closed */
@@ -686,49 +836,284 @@ void file_app_stop(void *p)
 
 int file_app_evt(void *priv, int ev, int *param) { return 0; }
 
+static struct fdec *dec_fd(void *decoder, const char *what)
+{
+	if (!active || (void *)active->dec != decoder) {
+		printf("BAD DECODER in %s\n", what);
+		exit(1);
+	}
+	return active;
+}
+
+/* audio_decoder_get_play_time: whole seconds of what has been decoded */
+int dec_play_time(void *decoder)
+{
+	struct fdec *fd = dec_fd(decoder, "dec_play_time");
+	long long at = (long long)a_played + a_shift;
+	return (int)((at < 0 ? 0 : at) / fd->rate);
+}
+
+int dec_pause(void *decoder)
+{
+	struct fdec *fd = dec_fd(decoder, "dec_pause");
+	if (heard()) {
+		printf("PAUSED WHILE HEARD\n");     /* a click: fade first */
+		exit(1);
+	}
+	fd->paused = 1;
+	printf("decoder pause t=%llu at=%d s\n", now_us / 1000, dec_play_time(decoder));
+	return 0;
+}
+
+int dec_start(void *decoder)
+{
+	struct fdec *fd = dec_fd(decoder, "dec_start");
+	if (fd->mix_paused || heard()) {
+		printf("BAD RESUME ORDER\n");       /* mixer channel first, still silent */
+		exit(1);
+	}
+	fd->paused = 0;
+	printf("decoder resume t=%llu\n", now_us / 1000);
+	return 0;
+}
+
+void mix_ch_pause(void *ch, u32 pause)
+{
+	struct fdec *fd = dec_fd(ch, "mix_ch_pause");
+	if (pause && !fd->paused) {
+		printf("BAD PAUSE ORDER\n");        /* decoder first */
+		exit(1);
+	}
+	fd->mix_paused = (int)pause;
+}
+
+/* The decoder's own fast forward and rewind, 10 s: only MP3, WMA, WAV have them here. */
+void dec_skip(struct hdec *dec, s32 back)
+{
+	struct fdec *fd = dec_fd(dec, "dec_skip");
+	long long d = 10ll * fd->rate, at = (long long)a_played + a_shift;
+	if (dec->type == 0x200) {
+		printf("skip: this decoder has none\n");
+		return;
+	}
+	if (fd->paused) {
+		printf("SKIP WHILE PAUSED\n");
+		exit(1);
+	}
+	if (back)
+		d = at < d ? -at : -d;
+	a_shift += d;
+	printf("skip %s t=%llu to %lld s\n", back ? "back" : "on", now_us / 1000, (at + d) / fd->rate);
+}
+
 static void audio_tick(void)
 {
-	u8 buf[160];
+	u8 buf[2048];
 	struct ops *o;
 	void *h;
-	int (*evt)(void *, int, int *);
-	if (!active || now_us - a_start < 60000)
+	unsigned long long since = now_us - a_last_tick;
+	a_last_tick = now_us;
+	if (!active)
+		return;
+	if (active->paused) {
+		a_paused_us += since;
+		return;
+	}
+	if (now_us - a_start - a_paused_us < 60000)
 		return;
 	o = (struct ops *)active->dec->ops;
 	h = active->dec->hdl;
-	evt = (int (*)(void *, int, int *))active->dec->evt;
-	/* 16 000 bytes a second, however long the player kept the "CPU" */
-	while (a_bytes < (now_us - a_start - 60000) * 16 / 1000) {
+	/* the data's own rate, however long the player kept the "CPU" */
+	while (a_played < (now_us - a_start - a_paused_us - 60000) * (active->rate / 1000) / 1000) {
+		long long at = (long long)a_played + a_shift;
+		u32 want = active->rate / 100 < sizeof buf ? active->rate / 100 : sizeof buf;
 		int n;
 		/* The MP3 decoder keeps its own offset, from 0, and asks for
 		 * each block by address (mp3_input_data, 0x60e90b8); the file
 		 * decoder's ops (table at 0x6199c5c) seek there, then read. */
-		o->seek(h, (int)a_bytes, 0);
-		n = o->read(h, buf, sizeof buf);
-		if (n > 0) {
-			FILE *f = *(FILE **)h;
-			long at = ftell(f);
+		o->seek(h, (int)at, 0);
+		n = o->read(h, buf, want);
+		if (n > 0 && o != &stock_ops && ((struct ahead *)h)->base) {
+			FILE *f = ((struct ahead *)h)->f;
+			long pos = ftell(f);
 			u32 off = 0;
 			fseek(f, 24, SEEK_SET);
 			if (fread(&off, 4, 1, f) != 1)
 				off = 0;
-			fseek(f, at, SEEK_SET);
-			a_heard = (u32)(at - off);
+			fseek(f, pos, SEEK_SET);
+			a_heard = (u32)(pos - off);
+		}
+		if (n > 0 && active->dec->type == 4) {
+			int i;
+			if (wav_dump)
+				fwrite(buf, 1, n, wav_dump), fflush(wav_dump);
+			for (i = (at < 44 ? 44 - (int)at : 0); i + 1 < n; i += 2) {
+				long long s = (short)(buf[i] | buf[i + 1] << 8);
+				if (s < 0) s = -s;
+				if (s > active->peak) active->peak = s;
+				active->sumsq += s * s;
+				active->nsamp++;
+			}
 		}
 		if (n <= 0) {
-			struct fdec *fd = active;
+			/* the end goes to the player's task through its queue */
+			end_pending = active;
+			end_stats(active);
 			active = 0;
-			evt(fd, 9, 0);
 			return;
 		}
-		a_bytes += n;
+		a_played += n;
 	}
 }
+
+/* ---- the clock: what HOST_RTC says ("2026-12-23 21:58"), running; unset, the
+ * chip's default after it lost power, 2020-01-01 ---- */
+void rtc_now(void *p)
+{
+	struct { u16 year; u8 month, day, hour, min, sec; } *t = p;
+	unsigned y = 2020, mo = 1, d = 1, h = 0, mi = 0;
+	unsigned long long s = now_us / 1000000;
+	if (getenv("HOST_RTC"))
+		sscanf(getenv("HOST_RTC"), "%u-%u-%u %u:%u", &y, &mo, &d, &h, &mi);
+	s += h * 3600 + mi * 60;
+	t->year = (u16)y; t->month = (u8)mo; t->day = (u8)(d + s / 86400);
+	t->hour = (u8)(s / 3600 % 24); t->min = (u8)(s / 60 % 60); t->sec = (u8)(s % 60);
+}
+
+/*
+ * ---- the radio ----
+ * The RDA5807 driver as the stock code has it: the chip answers only with
+ * its power on and the bus set up; it must be asked who it is before it is
+ * set up; set up, it is NOT muted; tuning takes 55 ms and says whether a
+ * station is there (HOST_FM lists them, in 10 kHz units). HOST_NO_FM is a
+ * speaker without the chip. The sound comes through Divoom's line-in
+ * stream, whose volume stage is given Divoom's saved music level when the
+ * stream starts and follows app_audio_set_volume after that; the chip must
+ * be muted while the stream opens.
+ */
+u32 host_fm_band = 99;
+static int fm_pwr, fm_bus, fm_id, fm_on, fm_muted, fm_freq, fm_heard;
+static int fm_station(int f)
+{
+	const char *s = getenv("HOST_FM");
+	while (s && *s) {
+		if (atoi(s) == f)
+			return 1;
+		s = strchr(s, ',');
+		if (s) s++;
+	}
+	return 0;
+}
+static void fm_need(int ok, const char *what)
+{
+	if (!ok) {
+		printf("BAD FM ORDER: %s\n", what);
+		exit(1);
+	}
+}
+static void fm_dev(void *dev)
+{
+	u8 *d = dev;
+	fm_need(d[0] == 0 && d[1] == 50, "device block");
+}
+static void fm_audible(void)
+{
+	int on = fm_on && !fm_muted && fm_linein;
+	if (on && !fm_level_set) {
+		printf("RADIO LOUD\n");
+		exit(1);
+	}
+	if (on != fm_heard || on)
+		printf("radio %s t=%llu freq=%d level=%d\n", on ? "heard" : "silent", now_us / 1000, fm_freq, fm_level);
+	fm_heard = on;
+}
+u32 host_fm_rssi(void) { return fm_station(fm_freq) ? 50 : 9; }
+void fm_power(u32 on) { fm_pwr = (int)on; printf("fm power %u\n", on); if (!on) fm_on = fm_bus = 0; }
+void fm_amp(u32 normal) { printf("fm amp %u\n", normal); }
+void soft_iic_init(u32 bus) { fm_need(fm_pwr && bus == 0, "bus before power"); fm_bus = 1; }
+u8 fm_read_id(void *dev)
+{
+	fm_dev(dev);
+	fm_need(fm_pwr && fm_bus, "chip asked without power or bus");
+	now_us += 20000;
+	fm_id = !getenv("HOST_NO_FM");
+	printf("fm chip %s\n", fm_id ? "answers" : "does not answer");
+	return (u8)fm_id;
+}
+u8 fm_init(void *dev)
+{
+	fm_dev(dev);
+	fm_need(fm_id && !fm_linein, "set up before it was asked who it is, or with the stream open");
+	fm_on = 1;
+	fm_muted = 0;
+	now_us += 100000;
+	return 1;
+}
+u8 fm_close(void *dev)
+{
+	fm_dev(dev);
+	fm_need(fm_pwr && (!fm_on || fm_muted) && !fm_linein, "closed unmuted or with the stream open");
+	fm_on = fm_id = 0;
+	return 1;
+}
+u8 fm_mute(void *dev, u8 mute)
+{
+	fm_dev(dev);
+	fm_need(fm_on, "mute of a chip that is not set up");
+	fm_muted = mute;
+	fm_audible();
+	return 1;
+}
+u8 fm_set_fre(void *dev, u16 fre)
+{
+	fm_dev(dev);
+	fm_need(fm_on && fm_muted && host_fm_band == 0, "tuned unmuted, or the band not set");
+	if (fre < 8750 || fre > 10800 || fre % 10) {
+		printf("BAD FM FREQUENCY %u\n", fre);
+		exit(1);
+	}
+	fm_freq = fre;
+	now_us += 55000;
+	return (u8)fm_station(fre);
+}
+s32 linein_open(void)
+{
+	fm_need(fm_on && fm_muted && !fm_linein, "stream opened with the chip unmuted");
+	fm_linein = 1;
+	/* the stock handler ends with app_audio_state_switch(1, 16) (0x6058c3c),
+	 * which sets the new stage to the saved music level (0x6022448) */
+	fm_level = volume;
+	fm_level_set = 1;
+	printf("linein open t=%llu\n", now_us / 1000);
+	return 1;
+}
+void linein_close(void)
+{
+	fm_need(fm_linein && fm_muted, "stream closed unmuted");
+	fm_linein = 0;
+	printf("linein close t=%llu\n", now_us / 1000);
+}
+const char *const host_pcm_names[] = { "1_fengce.pcm", "2_frog_sound.pcm", "3_firewood.pcm", "4_sea_wave.pcm",
+	"5_rain_sound.pcm", "6_stream.pcm", "7_bird_sound.pcm", "8_song_bowl.pcm" };
+const char *const host_tone_names[] = { "Sleep_White_Noise.mp3", "Sleep_Whisper.mp3", "Sleep_Water_Drop.mp3",
+	"Sleep_Under_Water.mp3", "Sleep_Thunder.mp3", "Sleep_Summer.mp3", "Sleep_Snowstorm.mp3", "Sleep_Seashore.mp3",
+	"Sleep_Rosa_Creek.mp3", "Sleep_Relax.mp3", "Sleep_Night_Fall.mp3", "Sleep_Music_Box.mp3", "Sleep_Midsummer.mp3",
+	"Sleep_Meditate.mp3", "Sleep_Lullaby.mp3", "Sleep_Garden.mp3", "Sleep_Frogs.mp3", "Sleep_Diving.mp3",
+	"Sleep_Countryside.mp3", "Sleep_City_Rain.mp3", "Sleep_Campfire.mp3", "Sleep_Bird_Chirping.mp3", "Clock_Whale.mp3",
+	"Clock_Urban.mp3", "Clock_Rainstorm.mp3", "Clock_Ocean_Waves.mp3", "Clock_Forest.mp3" };
 
 /* ---- the rest of the stock firmware ---- */
 void backlight_on(void) {}
 void power_on_pic_over(void) { printf("pic_over\n"); }
-void divoom_power_off(void) { printf("power off t=%llu\n", now_us / 1000); exit(0); }
+void divoom_power_off(void)
+{
+	if (active || fm_linein || fm_pwr) {
+		printf("POWER OFF WITH SOUND ON\n");
+		exit(1);
+	}
+	printf("power off t=%llu\n", now_us / 1000);
+	exit(0);
+}
 void soft_poweroff(u32 a) { exit(0); }
 void hci_connectable_control(u8 en) {}
 void hci_discoverable_control(u8 en) {}
@@ -780,6 +1165,11 @@ int main(int argc, char **argv)
 	f = fopen(argv[2], "r");
 	while (f && fgets(line, sizeof line, f)) {
 		struct step *s = &steps[nsteps];
+		char ek[64], ev[256];
+		if (sscanf(line, "env %63s %255[^\n]", ek, ev) == 2) {
+			setenv(ek, ev, 1);
+			continue;
+		}
 		if (line[0] == '#' || sscanf(line, "%7s %u", s->kind, &s->t) < 2)
 			continue;
 		if (!strcmp(s->kind, "key"))

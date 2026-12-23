@@ -214,6 +214,8 @@ p10: the dm_lcd_queue and stack patches are gone. 0x605cf8a (just after lvgl_tas
 
 Library, playback, picture and sound all worked, but the speaker reset 1–5 s into each video, and holding power rebooted it instead of switching off. The LVGL task's loop calls 0x6001824 on every pass, which feeds the hardware watchdog (unlock 0xF2A804, set bit 16 of 0xF2A800); with LVGL gone nothing fed it often enough. It also drains its queue with os_taskq_accept (0x13906e, returns 13 per message). p11 feeds the watchdog in every wait and loop pass, drains the queue, waits 5 s for Divoom's own power-off before forcing one, and starts at no more than 4/16 volume (the knob level is kept across boots, capped there at power-on). Stock caps volume at 16 too (0x60221fe), so the loud beeps were the test clip's full-scale tones at 8/16, not a bypassed limit.
 
+Home menu, music, sleep sounds, radio and screensaver (v22): [findings/07](07-home-music-sleep-radio.md).
+
 ## Loader and folder scan (v21, 2026-12-21: built and tested offline, not yet run on the speaker)
 
 Two changes. The card is laid out by name (`VIDEOS/<Show>/<Episode>.tvv`, no

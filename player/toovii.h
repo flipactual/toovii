@@ -23,6 +23,8 @@ void *fopen(const char *path, const char *mode);
 int fread(void *f, void *buf, u32 len);
 int fseek(void *f, int off, int orig);
 int fclose(void *f);
+int fwrite(void *f, const void *buf, u32 len);    /* as Divoom's song list is written (0x60151fc) */
+int flen(void *f);                                /* the file's length (0x6199d9e, 0x6027642) */
 /* The stock folder scan, as Divoom's song list uses it on the card (0x605249e) */
 void *fscan(const char *path, const char *args, u32 depth);   /* 0 when there is no such folder */
 void fscan_release(void *fs);
@@ -68,6 +70,43 @@ void *divoom_malloc(u32 n, const char *func, u32 line);
 void set_brightness(u32 percent);
 u8 saved_brightness(void);
 void pc_limit1(u32 low, u32 high);                /* 0x136c96: where code may run in RAM */
+/*
+ * The stock decoder object inside a struct audio_dec_app_hdl, and what the
+ * stock code itself does with it: the position (0x619bc20), pause and resume
+ * of one that is playing (0x6199a04, 0x61999d4..0x61999e2).
+ */
+int dec_play_time(void *decoder);                 /* seconds; negative before it runs */
+int dec_pause(void *decoder);
+int dec_start(void *decoder);
+void mix_ch_pause(void *ch, u32 pause);
+#define DEC_DECODER(d) ((void *)((d) + 20))
+#define DEC_MIX(d) ((void *)((d) + 188))
+#define DEC_TOTAL(d) (*(u32 *)((d) + 48))         /* decoder.fmt.total_time, seconds (0x618b65a) */
+/* The clock (0x6022da8): what was last set, kept by the chip's own power domain. */
+void rtc_now(void *sys_time);
+/* The FM chip's driver (rda5807, the one entry of the table at 0x6134fe0) and
+ * the board's two FM switches, as Divoom's radio (0x6054368) uses them. */
+u8 fm_read_id(void *dev);                         /* 1: the chip answered */
+u8 fm_init(void *dev);
+u8 fm_close(void *dev);
+u8 fm_set_fre(void *dev, u16 fre);                /* 10 kHz units; 1: a station is there */
+u8 fm_mute(void *dev, u8 mute);
+void soft_iic_init(u32 bus);
+void fm_power(u32 on);                            /* 0x60982d8: PG00 */
+void fm_amp(u32 normal);                          /* 0x60982ba: 0 while the radio is on */
+void linein_close(void);                          /* 0x605410e */
+void clock_add(u32 what);
+int dec_add_wait(void *task, void *wait);
+int out_channels(void);
+void linein_wait(void);                           /* 0x60588d8: the stock handler that builds the stream */
+#define DIVOOM ((u8 *)0x124F70)
+#define LINEIN_DEC (*(u8 **)(DIVOOM + 544))
+#define FM_BAND (*(u32 *)(DIVOOM + 444))          /* 0: 87-108 MHz (0x6000af4) */
+#define FM_RSSI (DIVOOM[1510] >> 1)               /* the status byte set_fre tests bit 0 of (0x6000b46) */
+#define DEC_TASK ((void *)(DIVOOM + 2684))
+/* The names of Divoom's own sounds: 8 PCM (0x6025a50) and the tone table from "Sleep_White_Noise.mp3" on */
+#define PCM_NAMES ((const char *const *)0x60c1018)
+#define TONE_NAMES ((const char *const *)0x60d6a50)
 /*
  * The ui task's two 160x128 LVGL draw buffers (set up at 0x605cf1a,
  * 0x10FB86 and 0x119B86, 40960 bytes each). LVGL never runs once the loader

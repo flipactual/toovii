@@ -3,12 +3,16 @@
 #define fread h_fread
 #define fseek h_fseek
 #define fclose h_fclose
+#define fwrite h_fwrite
+#define flen h_flen
 #define malloc h_malloc
 #define free h_free
 void *h_fopen(const char *path, const char *mode);
 int h_fread(void *f, void *buf, u32 len);
 int h_fseek(void *f, int off, int orig);
 int h_fclose(void *f);
+int h_fwrite(void *f, const void *buf, u32 len);
+int h_flen(void *f);
 /* the stock folder scan, over the card folder (see host.c) */
 void *fscan(const char *path, const char *args, u32 depth);
 void fscan_release(void *fs);
@@ -64,7 +68,7 @@ extern u32 *host_idle;
 extern u32 host_bl;
 #define BL_LEVEL host_bl
 #define IDLE_STATE host_idle
-struct hdec { u32 type; void *evt; void *hdl; const void *ops; };
+struct hdec { u32 type; void *evt; void *hdl; const void *ops; u32 total; };
 struct hfd { struct hdec *dec; u32 flag; void *file; };
 #define FD_DEC(fd) (((struct hfd *)(fd))->dec)
 #define FD_FLAG(fd) (((struct hfd *)(fd))->flag)
@@ -74,3 +78,31 @@ struct hfd { struct hdec *dec; u32 flag; void *file; };
 #define DEC_HDL(d) ((d)->hdl)
 #define DEC_OPS(d) ((d)->ops)
 #define DECP struct hdec *
+/* the decoder's position, pause and skip (see host.c) */
+int dec_play_time(void *decoder);
+int dec_pause(void *decoder);
+int dec_start(void *decoder);
+void mix_ch_pause(void *ch, u32 pause);
+void dec_skip(struct hdec *dec, s32 back);
+#define DEC_DECODER(d) ((void *)(d))
+#define DEC_MIX(d) ((void *)(d))
+#define DEC_TOTAL(d) ((d)->total)
+/* the clock, the FM chip and Divoom's line-in stream */
+void rtc_now(void *sys_time);
+u8 fm_read_id(void *dev);
+u8 fm_init(void *dev);
+u8 fm_close(void *dev);
+u8 fm_set_fre(void *dev, u16 fre);
+u8 fm_mute(void *dev, u8 mute);
+void soft_iic_init(u32 bus);
+void fm_power(u32 on);
+void fm_amp(u32 normal);
+void linein_close(void);
+s32 linein_open(void);
+extern u32 host_fm_band;
+u32 host_fm_rssi(void);
+#define FM_BAND host_fm_band
+#define FM_RSSI host_fm_rssi()
+extern const char *const host_pcm_names[], *const host_tone_names[];
+#define PCM_NAMES host_pcm_names
+#define TONE_NAMES host_tone_names

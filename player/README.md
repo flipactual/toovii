@@ -5,6 +5,11 @@ Divoom's firmware v316086. No Divoom logo, menus, clock or pop-ups; the
 speaker boots straight into a list of the videos on the card. Bluetooth is
 switched off while it runs. How it works: [findings/06](../findings/06-sd-video-player.md).
 
+From v22 it also plays music from the card, Divoom's sleep sounds and
+generated noise with a sleep timer, and FM radio, from a home menu, and dims
+to a clock when left alone: [findings/07](../findings/07-home-music-sleep-radio.md).
+v22 is tested offline only.
+
 ## The card
 
 ```
@@ -13,6 +18,10 @@ VIDEOS/
   Time Team/                    a folder per show, named as you like
     Time Team - S12E07 - Going Upmarket With The Romans.tvv
     ...
+MUSIC/
+  Some Album/                   a folder per album; its files are the tracks
+    01 First Track.mp3
+TOOVIIFM.TXT                    saved radio stations; the speaker writes it
 ```
 
 There is no list file. The shows are the folders in `VIDEOS`, in
@@ -24,6 +33,10 @@ the speaker follows.
 
 Without `TOOVII.BIN` the speaker says "INSERT CARD / NO TOOVII.BIN FOUND"
 and waits.
+
+Music is copied in Finder: MP3 for certain; WMA, WAV and AAC should play;
+FLAC, APE, M4A, AMR and DTS are tried (findings/07). Files loose in `MUSIC`
+show as the album "TRACKS".
 
 ## Adding videos (Mac)
 
@@ -57,6 +70,23 @@ has none or an older one), `--card` picks the card when more than one is in.
 The bar at the bottom shows play/pause, time and volume; it appears for a
 moment after any control and stays while paused.
 
+Joystick up on the shelf of shows, or the other button there, opens the home
+menu: Videos, Music, Radio, Sleep sounds.
+
+| Control | Home and lists | Music playing | Sleep sounds | Radio |
+| --- | --- | --- | --- | --- |
+| Turn the knob | volume | volume | volume | volume |
+| Press the knob | open | mute | start / stop | mute |
+| Joystick up / down | move | previous / next track | move | saved stations |
+| Joystick left / right | back / open | back / forward 10 s | back | tune 0.1 MHz |
+| Joystick press | open | pause / resume | start / stop; first row: timer | save or drop the station; scan; off |
+| Other button | back | back (music goes on) | back (sound goes on) | home (radio goes on) |
+| Long press | power off | power off | power off | power off |
+
+The sleep timer (off, 15, 30, 60, 90 minutes) fades the sound out and
+switches the speaker off. After two minutes without a key, outside a video,
+the screen dims and shows the time; any key brings it back.
+
 ## Building and flashing
 
 Needs the Jieli pi32v2 toolchain (`build/setup-arm64-vm.sh`), a checkout of
@@ -88,5 +118,7 @@ cc -DHOST -O1 -Wall -Wno-unused-function -o /tmp/toovii-host \
 ```
 
 The card folder needs the real `TOOVII.BIN` (the loader checks it) and a
-`VIDEOS` folder. The script lists keys, screenshots, card out/in and the end
+`VIDEOS` folder. `env NAME value` lines in a script set up the rest: `HOST_SD0`
+(a folder for the speaker's own storage), `HOST_FM` (stations), `HOST_NO_FM`,
+`HOST_RTC`, `HOST_READ_ONLY`, `HOST_WAV_DUMP`. The script lists keys, screenshots, card out/in and the end
 time; see `player/host/host.c`.
