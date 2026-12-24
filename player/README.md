@@ -108,12 +108,24 @@ one press.
 ### What the screens show
 
 No titles, no counts ("3/12", "10 EPISODES"; a finished scan says how many
-it found, once). Lines along the bottom, in the same place on every screen
-that has them, say what the controls do there, the way game consoles do: a
-picture of the control in white, then words in grey.
+it found, once). Lines along the bottom say what the controls do, the way
+game consoles do: a picture of the control in white, then words in grey.
+
+They are not there all the time (v30). On a playing screen (a track, the
+radio, a sleep sound) they come for 4 s when the screen is entered and
+after any key but the knob, as a dark panel over the lower part of the
+screen; the screen is laid out without them and nothing on it moves when
+they come. A video has them only while it is paused, over the picture just
+above its bar, for 4 s after the key; a video that plays never has them.
+Home's first row says what the Back button does there for those 4 s and
+is the date otherwise. Screens that are a question or an error (REMOVE?,
+SAVE?, STOPPED, INSERT CARD, NO RADIO, LIST FULL, the timer's warning)
+keep their line or two: there it is the point. `hint_touch()`, `hints()`
+in `player.c`; the test is h9-hints.
 
 - the knob is a solid disc with a nick in its rim: `VOLUME`, and again
-  before `PRESS: MUTE`, on every screen where something plays
+  before `PRESS: MUTE`. It does the same everywhere, so its line is shown
+  once: with the first panel after power on
 - the joystick is a cross. With an arrow head each side: push it left or
   right (`SEEK`, `TUNE`); with one above and one below: up or down, which
   is spelled out, `UP: PREV  DOWN: NEXT` (on the radio `STATION`: up is up
@@ -124,9 +136,11 @@ picture of the control in white, then words in grey.
   as the two controls are under the screen (the knob, the Back button, the
   joystick, from left to right)
 
-Browse screens (the shelf, lists) have no hint lines; Home has only what
-the Back button does there; the sleep timer's row says `PRESS: CHANGE`
-while it is the selected one; a video has the lines while it is paused. The
+Browse screens (the shelf, lists) have no hint lines; the sleep timer's row
+says `PRESS: CHANGE` while it is the selected one. Without the panel the
+radio's screen has, under the frequency, the dial: the band, a tick for
+each saved station and a mark where it is tuned. A track's name is large
+when it fits in three lines. The
 pictures are in `font.py` (one list, 15 rows each); the lines are strings
 in `player.c` (`HINT_...`) drawn by `hint_strip()` in `toovii.h`. How they
 were read by people who were told nothing: findings/07, "Hints, v28" and

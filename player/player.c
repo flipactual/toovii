@@ -122,6 +122,7 @@ struct menu {
 	const char *note;                           /* under the first row while it is the selected one */
 	const char *hint;                           /* the hint strip: icons for what the keys do */
 	u8 big;                                     /* four large rows */
+	u8 plain;                                   /* the title is a hint or the date: grey, one line */
 };
 
 struct sys_time { u16 year; u8 month, day, hour, min, sec, pad; };
@@ -191,6 +192,11 @@ struct ctx {
 	s32 shown, loaded;
 	u32 osd_until;
 	u8 osd_drawn;
+	u32 hint_until;         /* the controls are shown until then; 0: they are not */
+	u8 hint_drawn;
+	u8 hint_log;
+	u8 knob_said;           /* the knob's line has had its one showing since power on */
+	u8 knob_first;          /* ... and this is it */
 	/* the sound that plays on while the menus are used */
 	u8 s_kind;              /* S_OFF, S_MUSIC, S_RADIO, S_NOISE */
 	u8 s_paused;
@@ -289,11 +295,11 @@ static const char *host_where;
  * readers of the screen at its real size got right where arrow heads on
  * the joystick's picture were too small to tell apart (findings/07) */
 #define H_STEP I_UD " UP: PREV  DOWN: NEXT\n"
-#define HINT_VIDEO(press) H_KNOB I_LR " SEEK\n" H_STEP H_BACK H_PRESS(press)
-#define HINT_TRACK(press) H_KNOB I_LR " SEEK\n" H_STEP H_BACK H_PRESS(press)
-#define HINT_SOUND(press) H_KNOB H_STEP H_BACK H_PRESS(press)
+#define HINT_VIDEO(press) I_LR " SEEK\n" H_STEP H_BACK H_PRESS(press)
+#define HINT_TRACK(press) I_LR " SEEK\n" H_STEP H_BACK H_PRESS(press)
+#define HINT_SOUND(press) H_STEP H_BACK H_PRESS(press)
 /* the radio: up is the station above on the dial, down the one below */
-#define H_RADIO H_KNOB I_LR " TUNE\t" I_UD " STATION\n"
+#define H_RADIO I_LR " TUNE\t" I_UD " STATION\n"
 #define HINT_RADIO(hold) H_RADIO H_PRESS("RADIO OFF") "\n" H_BACK "\t" I_JOY " HOLD: " hold
 #define HINT_RADIO_FULL H_RADIO H_PRESS("RADIO OFF") "\n" H_BACK
 #define HINT_RADIO_OFF H_BACK H_PRESS("RADIO ON")
@@ -383,7 +389,7 @@ static void show(struct ctx *c)
  * Draws s in lines of at most n characters, 10 px apart, broken at spaces,
  * at most max lines. Returns the number of lines; with fb 0 it only counts.
  */
-static s32 wrap(u8 *fb, s32 x, s32 y, const char *s, u16 col, s32 n, s32 max)
+static s32 wrapx(u8 *fb, s32 x, s32 y, const char *s, u16 col, s32 n, s32 max, s32 sc)
 {
 	s32 lines = 0;
 	while (*s && lines < max) {
@@ -399,9 +405,9 @@ static s32 wrap(u8 *fb, s32 x, s32 y, const char *s, u16 col, s32 n, s32 max)
 		if (fb) {
 			/* the last line allowed, with more to come: it ends in "..." */
 			if (lines + 1 == max && s[cut])
-				text_cut(fb, x, y + lines * 10, s, col, 1, n);
+				text_cut(fb, x, y + lines * 10 * sc, s, col, sc, n);
 			else
-				text(fb, x, y + lines * 10, s, col, 1, cut);
+				text(fb, x, y + lines * 10 * sc, s, col, sc, cut);
 		}
 		lines++;
 		s += cut;
@@ -409,6 +415,83 @@ static s32 wrap(u8 *fb, s32 x, s32 y, const char *s, u16 col, s32 n, s32 max)
 			s++;
 	}
 	return lines;
+}
+
+#define wrap(fb, x, y, s, col, n, max) wrapx(fb, x, y, s, col, n, max, 1)
+
+/*
+ * The controls of a playing screen are not there all the time: they come
+ * for HINT_MS when the screen is entered and after a key (not the knob,
+ * which is the volume everywhere), over the lower part of the screen, which
+ * is laid out without them and does not move when they come. The knob's own
+ * line is with them once, the first time since power on. Screens that are a
+ * question or an error keep their line or two (hint_strip): there it is the
+ * point.
+ */
+#define HINT_MS 4000
+static void hint_touch(struct ctx *c)
+{
+	c->hint_until = now() + HINT_MS;
+	if (!c->hint_until)
+		c->hint_until = 1;
+}
+static s32 hint_on(struct ctx *c)
+{
+#ifdef HINT_FORCE                       /* the previews: always, or never, and without the knob's line */
+	c->knob_said = 1;
+	return HINT_FORCE;
+#endif
+	return c->hint_until && (s32)(c->hint_until - now()) > 0;
+}
+/* Their time is over: true once, for the screen to be drawn without them. */
+static s32 hint_gone(struct ctx *c)
+{
+	if (!c->hint_until || hint_on(c))
+		return 0;
+	c->hint_until = 0;
+	c->knob_first = 0;
+	return 1;
+}
+static void hint_said(struct ctx *c, s32 on)
+{
+#ifdef HOST
+	if (on != c->hint_log)
+		printf("hints %s t=%u\n", on == 2 ? "on, with the knob" : on ? "on" : "off", (unsigned)now());
+#endif
+	c->hint_log = (u8)on;
+}
+/* The controls, when they are due, as a dark panel that ends lift rows above
+ * the bottom (a bar stays under it). Returns whether they were drawn. */
+static s32 hints(struct ctx *c, u8 *fb, const char *hint, s32 lift, s32 due)
+{
+	char t[200], *e = t;
+	s32 h, y;
+	const char *p;
+	if (!due) {
+		hint_said(c, 0);
+		return 0;
+	}
+	if (!c->knob_said)
+		c->knob_said = c->knob_first = 1;
+	if (c->knob_first)
+		e = scat(e, H_KNOB);
+	scat(e, hint);
+	hint_said(c, 1 + c->knob_first);
+	h = hint_h(t);
+	y = H - lift - h;
+	fill(fb, 0, y, W, h, C_BLACK);
+	fill(fb, 0, y, W, 1, C_DIM);
+	y += 6;
+	p = hint_run(fb, 3, y, t);
+	while (*p) {
+		if (*p == '\n') {
+			y += HINT_LINE;
+			p = hint_run(fb, 3, y, p + 1);
+		} else {
+			p = hint_run(fb, W - 2 - hint_w(p + 1), y, p + 1);
+		}
+	}
+	return 1;
 }
 
 static void message4(struct ctx *c, const char *icon, const char *big, const char *l1, const char *l2, const char *hint)
@@ -1738,14 +1821,14 @@ static void draw_bar(struct ctx *c, u8 *fb, u32 pos, u32 dur, s32 paused, s32 li
 
 static void draw_sleep(struct ctx *c, u8 *fb, s32 solid, s32 lift);
 
-/* Paused, the bar has the controls under it; playing, it is the bar alone. */
+/* Paused, the bar has the controls over it for a while; playing, it is the bar alone. */
 static void draw_osd(struct ctx *c, u8 *fb)
 {
-	s32 lift = c->paused ? hint_h(HINT_VIDEO("PLAY")) : 0;
-	if (lift)
-		hint_strip(fb, HINT_VIDEO("PLAY"));
-	draw_sleep(c, fb, 1, lift);
-	draw_bar(c, fb, play_pos(c), c->hd.duration_ms, c->paused, lift);
+	/* the controls only over a video that is paused, and above its bar */
+	c->hint_drawn = (u8)hints(c, fb, HINT_VIDEO("PLAY"), 18, c->paused && hint_on(c));
+	if (!c->hint_drawn)
+		draw_sleep(c, fb, 1, 0);
+	draw_bar(c, fb, play_pos(c), c->hd.duration_ms, c->paused, 0);
 }
 
 static void touch_osd(struct ctx *c) { c->osd_until = now() + OSD_MS; }
@@ -1767,9 +1850,11 @@ static int present(struct ctx *c, s32 f)
 	c->osd_drawn = osd_wanted(c);
 	if (c->osd_drawn) {
 		draw_osd(c, fb);
-	} else if (c->mute) {
-		/* muted, and the bar gone: a small mark says why it is silent */
-		corner(c, fb, H - 11);
+	} else {
+		c->hint_drawn = 0;
+		hint_said(c, 0);
+		if (c->mute)            /* muted, and the bar gone: a small mark says why it is silent */
+			corner(c, fb, H - 11);
 	}
 	show(c);
 	c->shown = f;
@@ -1904,7 +1989,10 @@ static s32 play(struct ctx *c, s32 i)
 	for (;;) {
 		u32 pos;
 		housekeeping(c);
+		hint_gone(c);
 		while ((a = next_action(c)) != A_NONE) {
+			if (a != A_MUTE && a != A_VOLUP && a != A_VOLDN)
+				hint_touch(c);
 			switch (a) {
 			case A_OK:
 				if (c->paused) {
@@ -1968,7 +2056,8 @@ static s32 play(struct ctx *c, s32 i)
 			}
 		}
 		/* redraw when the frame changes, or the bar appears/disappears/updates */
-		if (f != c->shown || last == -1 || c->osd_drawn != osd_wanted(c) || warn_due(c)) {
+		if (f != c->shown || last == -1 || c->osd_drawn != osd_wanted(c) ||
+		    c->hint_drawn != (c->paused && hint_on(c)) || warn_due(c)) {
 			if (!present(c, f)) {
 				video_close(c);
 				return P_ERROR;
@@ -2798,8 +2887,8 @@ static void draw_menu(struct ctx *c, struct menu *m)
 	s32 k, y, y0 = 0, bottom = H - (m->foot || m->foot_r ? 12 : 0) - (m->hint ? hint_h(m->hint) : 0);
 	fill(fb, 0, 0, W, H, C_BLACK);
 	if (m->title || m->corner) {
-		y0 = m->title && wrap(0, 0, 0, m->title, 0, 19, 2) > 1 ? 23 : 13;
-		if (m->title && (u8)m->title[0] >= 0x80)
+		y0 = m->title && !m->plain && wrap(0, 0, 0, m->title, 0, 19, 2) > 1 ? 23 : 13;
+		if (m->title && m->plain)
 			hint_run(fb, 3, 3, m->title);       /* Home: what the Back button does there */
 		else if (m->title)
 			wrap(fb, 4, 3, m->title, C_ACCENT, 19, 2);
@@ -2863,11 +2952,13 @@ static s32 menu_wait(struct ctx *c, s32 *redraw)
 		c->vol_until = 0;
 		*redraw = 1;
 	}
-	if (warn_due(c))
+	if (warn_due(c) || hint_gone(c))
 		*redraw = 1;
 	if (now() - c->key_ms >= SAVER_MS) {
 		a = saver(c);
 		*redraw = 1;                /* whatever woke it, the screen behind is drawn again */
+		if (a == A_NONE)
+			hint_touch(c);          /* a key woke it, and that is all the key did */
 	} else {
 		a = next_action(c);
 	}
@@ -2879,6 +2970,7 @@ static s32 menu_wait(struct ctx *c, s32 *redraw)
 	} else if (a == A_NONE) {
 		nap();
 	} else {
+		hint_touch(c);
 		*redraw = 1;
 	}
 	return a;
@@ -3047,12 +3139,17 @@ static void draw_playing(struct ctx *c)
 	wrap(fb, 4, 3, album, C_ACCENT, 19, 2);
 	corner(c, fb, 3);
 	fill(fb, 0, y, W, 1, C_DIM);
-	/* as many lines of the name as there are above the bar and the controls */
-	wrap(fb, 5, y + 6, STR(c, EP(c, c->s_item).name), C_WHITE, 25,
-	     (H - hint_h(HINT_TRACK("PLAY")) - 18 - y - 6) / 10);
-	hint_strip(fb, c->s_paused ? HINT_TRACK("PLAY") : HINT_TRACK("PAUSE"));
-	draw_sleep(c, fb, 0, hint_h(HINT_TRACK("PLAY")));
-	draw_bar(c, fb, (u32)music_sec(c) * 1000, music_total(c) * 1000, c->s_paused, hint_h(HINT_TRACK("PLAY")));
+	/* the name, large when it fits in three lines, down to the bar */
+	{
+		const char *name = STR(c, EP(c, c->s_item).name);
+		if (wrapx(0, 0, 0, name, 0, 12, 4, 2) <= 3)
+			wrapx(fb, 6, y + 9, name, C_WHITE, 12, 3, 2);
+		else
+			wrap(fb, 5, y + 7, name, C_WHITE, 25, (H - 18 - y - 9) / 10);
+	}
+	if (!hints(c, fb, c->s_paused ? HINT_TRACK("PLAY") : HINT_TRACK("PAUSE"), 18, hint_on(c)))
+		draw_sleep(c, fb, 0, 0);
+	draw_bar(c, fb, (u32)music_sec(c) * 1000, music_total(c) * 1000, c->s_paused, 0);
 	show(c);
 }
 
@@ -3062,6 +3159,7 @@ static void music_screen(struct ctx *c)
 	s32 a, redraw = 1, item = -1;
 	u32 drawn = 0;
 	flush(c);
+	hint_touch(c);
 	c->no_rep = 1;
 	while (c->s_kind == S_MUSIC) {
 		if (redraw || item != c->s_item || now() - drawn >= 500) {
@@ -3247,6 +3345,7 @@ static s32 sleep_screen(struct ctx *c, s32 i)
 	s32 a, redraw = 1, on = -1;
 	u32 drawn = 0;
 	flush(c);
+	hint_touch(c);
 	c->no_rep = 1;
 	for (;;) {
 		s32 is = c->s_kind == S_NOISE && c->s_item == c->noise_id[i];
@@ -3257,16 +3356,16 @@ static s32 sleep_screen(struct ctx *c, s32 i)
 			on = is;
 			WHERE("sleep sound");
 			fill(fb, 0, 0, W, H, C_BLACK);
-			/* everything above the controls, which take most of the screen */
-			center(fb, 8, on ? "PLAYING" : "STOPPED", on ? C_MARK : C_GREY, 1);
+			/* in the middle of the screen; the controls come under it */
+			center(fb, 30, on ? "PLAYING" : "STOPPED", on ? C_MARK : C_GREY, 1);
 			if (text_w(name, 2) <= W - 8)
-				center(fb, 28, name, C_WHITE, 2);
+				center(fb, 48, name, C_WHITE, 2);
 			else
-				wrap(fb, 5, 24, name, C_WHITE, 25, 3);
+				wrap(fb, 5, 46, name, C_WHITE, 25, 3);
 			if (sleep_str(c, t))
-				center(fb, H - hint_h(HINT_SOUND("PLAY")) - 14, t, C_GREY, 1);
+				center(fb, 80, t, C_GREY, 1);
 			corner(c, fb, 3);
-			hint_strip(fb, on ? HINT_SOUND("STOP") : HINT_SOUND("PLAY"));
+			hints(c, fb, on ? HINT_SOUND("STOP") : HINT_SOUND("PLAY"), 0, hint_on(c));
 			show(c);
 			drawn = now();
 			redraw = 0;
@@ -3387,22 +3486,28 @@ static void radio_draw(struct ctx *c)
 	s32 x, i, on = radio_is_on(c), bars = on ? FM_RSSI / 12 : 0, kept = radio_find(c, c->fm_freq) >= 0;
 	WHERE("radio");
 	fill(fb, 0, 0, W, H, C_BLACK);
-	/* all of it above the controls, which are four lines here */
 	freq_str(t, c->fm_freq);
-	x = text(fb, 6, 20, t, on ? C_WHITE : C_DIM, 3, 0);
-	text(fb, x + 2, 34, "MHZ", C_GREY, 1, 0);
+	x = text(fb, 6, 30, t, on ? C_WHITE : C_DIM, 3, 0);
+	text(fb, x + 2, 44, "MHZ", C_GREY, 1, 0);
 	for (i = 0; i < 4 && on; i++)
-		fill(fb, W - 30 + i * 6, 37 - i * 4, 4, 4 + i * 4, i < bars ? C_ACCENT : C_SEL);
+		fill(fb, W - 30 + i * 6, 47 - i * 4, 4, 4 + i * 4, i < bars ? C_ACCENT : C_SEL);
 	if (!on)
-		text(fb, 8, 5, "RADIO OFF", C_GREY, 1, 0);
+		text(fb, 8, 10, "RADIO OFF", C_GREY, 1, 0);
 	else if (kept)
-		text(fb, 8, 5, c->fm_unsaved ? "SAVED " I_SD " ?" : "SAVED", C_MARK, 1, 0);
+		text(fb, 8, 10, c->fm_unsaved ? "SAVED " I_SD " ?" : "SAVED", C_MARK, 1, 0);
 	if (sleep_str(c, t))
-		text(fb, 8, 49, t, C_GREY, 1, 0);
-	corner(c, fb, 5);
+		text(fb, 8, 62, t, C_GREY, 1, 0);
+	/* the dial: the band, a tick for each saved station, and where it is tuned */
+	fill(fb, 10, 91, 141, 1, C_DIM);
+	for (i = 0; i < c->fm_n; i++)
+		fill(fb, 10 + (c->fm_pre[i] - FM_LOW) * 140 / (FM_HIGH - FM_LOW), 86, 1, 5, C_GREY);
+	fill(fb, 9 + (c->fm_freq - FM_LOW) * 140 / (FM_HIGH - FM_LOW), 80, 3, 12, on ? C_MARK : C_DIM);
+	text(fb, 6, 97, "88", C_DIM, 1, 0);
+	text(fb, W - 6 - text_w("108", 1), 97, "108", C_DIM, 1, 0);
+	corner(c, fb, 10);
 	/* with the list full there is nothing a held press can save */
-	hint_strip(fb, !on ? HINT_RADIO_OFF : kept ? HINT_RADIO("REMOVE") :
-	           c->fm_n < FM_MAX ? HINT_RADIO("SAVE") : HINT_RADIO_FULL);
+	hints(c, fb, !on ? HINT_RADIO_OFF : kept ? HINT_RADIO("REMOVE") :
+	      c->fm_n < FM_MAX ? HINT_RADIO("SAVE") : HINT_RADIO_FULL, 0, hint_on(c));
 	show(c);
 }
 
@@ -3528,6 +3633,7 @@ static void radio_screen(struct ctx *c)
 	s32 a, redraw = 1, on, i;
 	u32 drawn = 0, f;
 	flush(c);
+	hint_touch(c);
 	c->no_rep = 1;
 	for (;;) {
 		on = radio_is_on(c);
@@ -3577,6 +3683,7 @@ static void radio_screen(struct ctx *c)
 				radio_save(c);
 			}
 			flush(c);
+			hint_touch(c);          /* back on this screen */
 			redraw = 1;
 			break;
 		case A_BACK:
@@ -3749,27 +3856,39 @@ static s32 home(struct ctx *c)
 {
 	struct menu m;
 	struct sys_time st;
-	char top[24], foot[40], moon[16];
+	char top[24], foot[40], moon[16], date[16], *e;
 	s32 a, redraw = 1;
 	u32 drawn = 0;
 	zero(&m, sizeof m);
 	/* "!": started again after a crash (the loader's ARG_OPEN) */
-	m.title = c->open ? HINT_OFF " !" : HINT_OFF;
 	m.n = 4;
 	m.sel = c->home_sel;
 	m.name = home_row;
 	m.mark = home_mark;
 	m.big = 1;
 	flush(c);
+	hint_touch(c);
 	for (;;) {
 		if (redraw || now() - drawn >= 5000) {
 			const char *what = playing(c);
 			m.foot = what ? (scopy(foot, what, sizeof foot - 1), foot) : 0;
 			m.foot_r = sleep_str(c, moon);
-			top[0] = 0;
+			top[0] = date[0] = 0;
 			now_clock(c, &st);
-			if (clock_ok(&st))
+			e = date;
+			if (clock_ok(&st)) {
 				hhmm(top, &st);
+				e = num(e, st.day, 1);
+				*e++ = ' ';
+				e = scat(e, months[st.month - 1]);
+			}
+			/* "!": started again after a crash (the loader's ARG_OPEN) */
+			if (c->open)
+				scat(e, " !");
+			/* what the Back button does here, for a while; then the date */
+			m.title = hint_on(c) ? HINT_OFF : date[0] ? date : 0;
+			m.plain = 1;
+			hint_said(c, hint_on(c));
 			m.corner = top[0] ? top : " ";
 			WHERE("home");
 			draw_menu(c, &m);

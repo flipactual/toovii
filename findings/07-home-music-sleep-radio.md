@@ -807,6 +807,27 @@ Screens
   to tell apart, so the plain cross stayed. Below the 75 % aimed for, and
   open.
 
+## v30: the controls come and go
+
+Flip, of v29: "Don't need all those controls displayed on screen all the
+time". They show for 4 s on entering a screen that has them and after a
+key that is not the knob; a video has them only paused; questions and
+errors keep theirs (README, "What the screens show"). The knob's line is
+shown once, with the first panel after power on, and is not in the others:
+the knob is the same everywhere and the volume answers on screen when it
+is turned. The panel lies over the screen, which is laid out for being
+without it: the radio has a dial under the frequency, a sleep sound is in
+the middle of the screen, a track's name is large.
+
+h9-hints follows the log ("hints on / off t="): on at Home's entry, off
+4 s later, not on for the knob's turn or press, on for a key, with the
+knob's line on the first track screen only, off when a video starts, not
+on for a seek in a video that plays, on when it is paused, off 4 s later
+while still paused, not on when it plays again. With the knob made to
+bring them, or the "paused" condition taken out, the test fails. The
+loader is byte for byte v29's, so v29's flash image stays; only TOOVII.BIN
+is new. Not read by fresh readers; the pictures and words are v29's.
+
 ## Offline evidence
 
 `player-test/run-all.sh` (all pass), sheets of screens in
