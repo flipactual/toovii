@@ -339,24 +339,33 @@ static s32 hint_h(const char *hint)
 			n++;
 	return n * HINT_LINE + 2;
 }
+/* One line of a hint from x on: the pictures white, the words grey. Stops at
+ * a tab, a new line or the end, and returns where. */
+static const char *hint_run(u8 *fb, s32 x, s32 y, const char *hint)
+{
+	for (; *hint && *hint != '\n' && *hint != '\t'; hint++)
+		x = text(fb, x, y, hint, (u8)*hint >= 0x80 ? C_WHITE : C_GREY, 1, 1);
+	return hint;
+}
+static s32 hint_w(const char *p)
+{
+	s32 w = 0;
+	for (; *p && *p != '\n' && *p != '\t'; p++)
+		w += glyph_w((u8)*p);
+	return w;
+}
 static void hint_strip(u8 *fb, const char *hint)
 {
-	s32 h = hint_h(hint), x = 3, y = H - h + 6;
+	s32 h = hint_h(hint), y = H - h + 6;
 	fill(fb, 0, H - h, W, h, C_BLACK);
 	fill(fb, 0, H - h, W, 1, C_DIM);
-	for (; *hint; hint++) {
-		u8 ch = (u8)*hint;
-		if (ch == '\n') {
-			x = 3;
+	hint = hint_run(fb, 3, y, hint);
+	while (*hint) {
+		if (*hint == '\n') {
 			y += HINT_LINE;
-		} else if (ch == '\t') {
-			const char *p;
-			s32 w = 0;
-			for (p = hint + 1; *p && *p != '\n'; p++)
-				w += glyph_w((u8)*p);
-			x = W - 2 - w;
+			hint = hint_run(fb, 3, y, hint + 1);
 		} else {
-			x = text(fb, x, y, hint, ch >= 0x80 ? C_WHITE : C_GREY, 1, 1);
+			hint = hint_run(fb, W - 2 - hint_w(hint + 1), y, hint + 1);
 		}
 	}
 }

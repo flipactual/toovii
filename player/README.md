@@ -69,9 +69,9 @@ screen). It has no exceptions.
 
 | Control | What it does, on every screen |
 | --- | --- |
-| Knob, turned | Volume. Also on notices, during a scan, on "REMOVE?" and on the screensaver (where it wakes the screen too). |
+| Knob, turned | Volume. Also on notices, on "REMOVE?" and on the screensaver (where it wakes the screen too). One exception to "what is turned is taken": a turn up while the radio is silent (it is starting, or a scan runs) is dropped, since it cannot be heard. |
 | Knob, pressed | Mute / unmute (a turn also unmutes). Held, the same. |
-| Back (the other button), short | Back one level. At Home: nothing. Closes a notice, answers no to a question, stops a scan. It is the only way back. |
+| Back (the other button), short | Back one level. At Home: nothing. Closes a notice, answers no to a question, stops a scan. It is the only way back. Pressed twice or three times quickly: two or three levels. |
 | Back, held | Power off. |
 | Joystick on a browse screen (Home, the shelf, lists) | Moves the selection the way the screen is laid out: up / down in a list, left / right on the shelf. The other two directions do nothing. Press opens or plays. |
 | Joystick on a playing screen | Left / right: seek. Up / down: previous / next item. Press: play / pause. |
@@ -85,7 +85,7 @@ What "seek", "item" and "play / pause" are on each playing screen:
 | --- | --- | --- | --- | --- |
 | Video | back / forward 10 s, repeating while held | previous / next episode | pause / resume | |
 | Music track | back / forward about 9 s, repeating while held | previous / next track | pause / resume | |
-| Radio | tune down / up 0.1 MHz | previous / next saved station (the next lower / higher one) | radio off / on | saved station: "REMOVE?"; any other: "SAVE?" |
+| Radio | tune down / up 0.1 MHz | up: the next saved station up the dial; down: the next one down | radio off / on | saved station: "REMOVE?"; any other: "SAVE?" |
 | Sleep sound | nothing | previous / next sound (it starts) | stop / start | |
 
 The screens, and where Back leads:
@@ -97,9 +97,8 @@ Home ─ Videos ─ shelf ─ (a show's) episodes ─ video
      ─ Sleep sounds ─ list (timer, sounds) ─ sound
 ```
 
-The speaker starts on the shelf when the card has videos; Back from there
-is Home. Up and down on the shelf do nothing. A loose video opens straight
-from the shelf. Choosing Music, Radio or Sleep sounds at Home while that is
+The speaker starts at Home, whatever is on the card. Up and down on the
+shelf do nothing. A loose video opens straight from the shelf. Choosing Music, Radio or Sleep sounds at Home while that is
 what plays opens its playing screen; Back from it is its list.
 
 Holding up or down on a playing screen is one step, not several. Pressing
@@ -108,34 +107,43 @@ one press.
 
 ### What the screens show
 
-No titles, no position counts ("3/12"). Lines along the bottom, in the same
-place on every screen that has them, say what the controls do there, the
-way game consoles do: a picture of the control in white, then a word in
-grey.
+No titles, no counts ("3/12", "10 EPISODES"; a finished scan says how many
+it found, once). Lines along the bottom, in the same place on every screen
+that has them, say what the controls do there, the way game consoles do: a
+picture of the control in white, then words in grey.
 
-- the joystick is a ring with a solid middle (its round cap, from the
-  front). With an arrow head each side: push it left or right; with one
-  above and one below: up or down; alone it is followed by `PRESS:` or
-  `HOLD:`
-- Back is an arrow that turns back
+- the knob is a solid disc with a nick in its rim: `VOLUME`, and again
+  before `PRESS: MUTE`, on every screen where something plays
+- the joystick is a cross. With an arrow head each side: push it left or
+  right (`SEEK`, `TUNE`); with one above and one below: up or down, which
+  is spelled out, `UP: PREV  DOWN: NEXT` (on the radio `STATION`: up is up
+  the dial); alone it is followed by `PRESS:` or `HOLD:`
+- Back is an arrow that turns back: `BACK`, `NO`, `STOP`, and on Home's
+  first row and the loader's screens `HOLD: POWER OFF`
 - the last line has Back at its left and the joystick's press at its right,
   as the two controls are under the screen (the knob, the Back button, the
   joystick, from left to right)
 
-Browse screens (Home, the shelf, lists) have no hint lines; a video has
-them while it is paused. The knob has none: it is the volume everywhere,
-and the level shows when it moves. The pictures are in `font.py` (one list,
-15 rows each); the lines are strings in `player.c` (`HINT_...`) drawn by
-`hint_strip()` in `toovii.h`. Four rounds of readers who were given only
-the screenshots and "a small speaker with a screen, a joystick, a volume
-knob you can press, and a back button" read every hint correctly in the
-last three; what they still could not tell from the picture alone is that
-the ring is the joystick and not the knob (findings/07, "Hints, v28").
+Browse screens (the shelf, lists) have no hint lines; Home has only what
+the Back button does there; the sleep timer's row says `PRESS: CHANGE`
+while it is the selected one; a video has the lines while it is paused. The
+pictures are in `font.py` (one list, 15 rows each); the lines are strings
+in `player.c` (`HINT_...`) drawn by `hint_strip()` in `toovii.h`. How they
+were read by people who were told nothing: findings/07, "Hints, v28" and
+"Round 6, v29".
+
+In the sleep timer's last minute a key only keeps the speaker on, so the
+screen behind is not shown as if it could be used: the warning is the whole
+screen (`POWER OFF IN 45 S`, `ANY BUTTON: STAY ON`, `(NOTHING ELSE
+HAPPENS)`, and that the knob is still the volume). Over a video that plays
+it is two lines at the top and the video goes on.
 
 Status marks: play / pause by the time, a moon for the sleep timer, a
-speaker for the volume (struck out: mute), the microSD card wherever a
-message is about the card. The radio says SAVED and RADIO OFF in words, a
-sleep sound PLAYING and STOPPED.
+speaker with the level for the volume (struck out: mute) and, in orange, on
+the row or line of what is heard now; the microSD card wherever a message
+is about the card. The radio says SAVED and RADIO OFF in words, a sleep
+sound PLAYING and STOPPED. A crash says `CODE A` (or W, E: the kind of
+reset).
 
 The volume shows as an icon and the level for a moment after the knob
 moves; mute as its icon for as long as it lasts. The bar of a video or a

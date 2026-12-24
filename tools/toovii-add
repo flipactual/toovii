@@ -348,6 +348,13 @@ def from_tvv(src, raw, fit):
     hd = read_header(src)
     if not hd:
         die("not a video of the player's: " + src)
+    # all of it must be there before anything is made from it: a file cut
+    # short (a copy that stopped) would otherwise become a shorter video,
+    # or one without its sound, with nothing said
+    size = os.path.getsize(src)
+    if size < hd[5] + hd[4] * FRAME or (hd[7] and size < hd[7] + hd[8]):
+        die("cut short (%d bytes, its header says %d): %s" %
+            (size, max(hd[5] + hd[4] * FRAME, hd[7] + hd[8] if hd[7] else 0), src))
     x, y, w, h = bars_of(src, hd)
     fps = "%d/1000" % hd[3]
     p = subprocess.Popen(["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pixel_format", "rgb565be",
@@ -357,17 +364,24 @@ def from_tvv(src, raw, fit):
     with open(src, "rb") as f:
         f.seek(hd[5])
         left = hd[4] * FRAME
-        while left:
-            buf = f.read(min(left, 1 << 20))
-            if not buf:
-                break
-            p.stdin.write(buf)
-            left -= len(buf)
-        p.stdin.close()
+        try:
+            while left:
+                buf = f.read(min(left, 1 << 20))
+                if not buf:
+                    break
+                p.stdin.write(buf)
+                left -= len(buf)
+            p.stdin.close()
+        except (BrokenPipeError, OSError):
+            pass                        # ffmpeg stopped: its exit code says so below
         if p.wait():
-            die("ffmpeg could not read " + src)
+            die("ffmpeg could not make the picture again: " + src)
+        if left:
+            die("cut short while it was read: " + src)
         f.seek(hd[7])
         sound = f.read(hd[8]) if hd[7] else b""
+        if len(sound) != (hd[8] if hd[7] else 0):
+            die("its sound is cut short: " + src)
     return hd[3] / 1000.0, sound
 
 

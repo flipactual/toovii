@@ -84,33 +84,12 @@ G = {
 }
 
 # ---------- icons ----------
-# Nine rows each, up to 11 columns; drawn by text() for the bytes 0x80 and up
+# Up to 15 rows and 15 columns each; drawn by text() for the bytes 0x80 and up
 # (icons.h has a string macro for each: I_SD " INSERT CARD"). The first
 # LOADER_ICONS of them are all the loader has.
 #
-# The controls: the joystick is a cross, the knob a ring, the other button
-# (back, and held: power) a bar. A filled part is what is pushed.
-JOY = ["   ###   ","   # #   ","   # #   ","#### ####","#       #","#### ####","   # #   ","   # #   ","   ###   "]
-def joy(up=0, down=0, left=0, right=0, press=0):
-    """a pushed arm is a solid arrow head, wider than the arm; pressed, the middle is solid"""
-    g = [list(r) for r in JOY]
-    for d in range(3):                          # d: 0 at the tip; the head is 1, 3, 5 wide
-        for k in range(4 - d, 5 + d):
-            if up: g[d][k] = '#'
-            if down: g[8 - d][k] = '#'
-            if left: g[k][d] = '#'
-            if right: g[k][8 - d] = '#'
-        for k in list(range(0, 4 - d)) + list(range(5 + d, 9)):   # nothing beside the head
-            if up: g[d][k] = ' '
-            if down: g[8 - d][k] = ' '
-            if left: g[k][d] = ' '
-            if right: g[k][8 - d] = ' '
-    for y in range(3, 6):
-        for x in range(3, 6):
-            if press: g[y][x] = '#'
-    return ["".join(r) for r in g]
-def flip(g): return [r[::-1] for r in g]
-
+# The controls: the joystick is a cross, the knob a solid disc with its mark,
+# the Back button an arrow that turns back.
 ICONS = [
 ('SD', 'the microSD card', [
  ' ######  ',
@@ -123,13 +102,13 @@ ICONS = [
  '######## ',
  '######## ',
 ]),
-('JOY', 'the joystick, seen from the front: its round cap in its collar; alone it comes with PRESS or HOLD', [
+('JOY', 'the joystick: a cross, as its four ways and its press are; alone it comes with PRESS or HOLD', [
  '  ###  ',
- ' #   # ',
- '# ### #',
- '# ### #',
- '# ### #',
- ' #   # ',
+ '  ###  ',
+ '#######',
+ '#######',
+ '#######',
+ '  ###  ',
  '  ###  ',
 ]),
 ('POWER', 'off', [
@@ -142,32 +121,6 @@ ICONS = [
  ' #     # ',
  '  #####  ',
  '         ',
-]),
-('LR', 'the joystick pushed left or right', [
- '      ###      ',
- '  #  #   #  #  ',
- ' ## # ### # ## ',
- '### # ### # ###',
- ' ## # ### # ## ',
- '  #  #   #  #  ',
- '      ###      ',
-]),
-('UD', 'the joystick pushed up or down', [
- '   #   ',
- '  ###  ',
- ' ##### ',
- '       ',
- '  ###  ',
- ' #   # ',
- '# ### #',
- '# ### #',
- '# ### #',
- ' #   # ',
- '  ###  ',
- '       ',
- ' ##### ',
- '  ###  ',
- '   #   ',
 ]),
 ('BACK', 'the Back button: an arrow that turns back', [
  '           ',
@@ -182,38 +135,42 @@ ICONS = [
  '  ########',
  '  ####### ',
 ]),
-('PLAY', 'play', [
- '     ',
- '#    ',
- '##   ',
- '###  ',
- '#### ',
- '###  ',
- '##   ',
- '#    ',
- '     ',
+('LR', 'the joystick pushed left or right: the same cross, with arrow heads outside it', [
+ '      ###      ',
+ '  #   ###   #  ',
+ ' ## ####### ## ',
+ '### ####### ###',
+ ' ## ####### ## ',
+ '  #   ###   #  ',
+ '      ###      ',
 ]),
-('PAUSE', 'pause', [
- '     ',
- '## ##',
- '## ##',
- '## ##',
- '## ##',
- '## ##',
- '## ##',
- '## ##',
- '     ',
+('UD', 'the joystick pushed up or down', [
+ '   #   ',
+ '  ###  ',
+ ' ##### ',
+ '',
+ '  ###  ',
+ '  ###  ',
+ '#######',
+ '#######',
+ '#######',
+ '  ###  ',
+ '  ###  ',
+ '',
+ ' ##### ',
+ '  ###  ',
+ '   #   ',
 ]),
-('STOP', 'stop', [
- '       ',
- '       ',
- '#####  ',
- '#####  ',
- '#####  ',
- '#####  ',
- '#####  ',
- '       ',
- '       ',
+('KNOB', 'the knob: a solid disc with a nick in its rim', [
+ '  #####  ',
+ ' ### ### ',
+ '#### ####',
+ '#########',
+ '#########',
+ '#########',
+ '#########',
+ ' ####### ',
+ '  #####  ',
 ]),
 ('MOON', 'the sleep timer', [
  '   ###  ',
@@ -252,7 +209,7 @@ ICONS = [
 # every icon is 15 rows, the middle of them on the middle of a line of letters (shorter ones get empty rows)
 ROWS = 15
 ICONS = [(n, w, [""] * ((ROWS - len(g)) // 2) + g + [""] * (ROWS - len(g) - (ROWS - len(g)) // 2)) for n, w, g in ICONS]
-LOADER_ICONS = 3
+LOADER_ICONS = 4
 
 def icons_h(out):
     with open(out, "w") as f:

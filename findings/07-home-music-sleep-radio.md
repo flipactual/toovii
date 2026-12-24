@@ -745,6 +745,68 @@ your control icons so no one else will either"). v28 replaces it:
 - The loader's STOPPED screen says "PRESS: TRY AGAIN", so the flash image
   is new again (v28).
 
+## Round 6, v29
+
+A sixth review (a fresh reviewer; scripts and mock-ups kept outside the
+repository) found the device side sound and the screens not ready. What
+changed:
+
+Behaviour
+- The first use of the radio is capped at 4 as every kind is, but turns of
+  the knob made while it started (silent) were still in the line and took
+  it higher at once: they are dropped when it starts (`drop_ups`). A turn
+  up during a scan (silent) is not taken (`knob`). The host counted such
+  turns as heard; it does not now. Tests r14-start-ups, r15-scan-ups: with
+  either fix taken out the host stops with LOUD CAP.
+- Home, Sleep sounds (straight to the sound), down, Back: Back was
+  swallowed, because the list looked for the playing sound again. One
+  `break`; walk.py now enters every playing screen from its list and from
+  Home, and takes this path (with the `break` out it fails).
+- Back pressed twice or three times quickly did nothing; it is that many
+  levels (k6-back-twice).
+- The loader's STOPPED takes the joystick's press however the key scanner
+  tells it (held, twice) and any click (l-crash4..7).
+- "REMOVE?" / "SAVE?" draw the timer's warning as notices do
+  (r16-ask-warn).
+- 30 stations saved: the hints do not offer `HOLD: SAVE`, and a held press
+  says LIST FULL (r17-list-full).
+- toovii-add, a .tvv made again: one that is cut short, or that ffmpeg
+  stops on, ends with an error and no video (it made a shorter one, or one
+  without sound, with nothing said). add-test.sh.
+- The speaker starts at Home.
+
+Screens
+- The knob has a picture and a line (`VOLUME`, `PRESS: MUTE`) wherever
+  something plays; the joystick is a cross, with arrow heads outside it for
+  a direction.
+- Which way is next: tried as arrow heads on the joystick's picture (a
+  large head above for "prev", below for "next") and as words. Four fresh
+  readers, each with one variant, two at the screen's real size (160x128)
+  and two at 4x: at 4x both variants read; at real size the reader of the
+  arrows could not tell the two pictures apart ("which direction is which
+  60 %") and the reader of the words read them at once. Words it is: `UP:
+  PREV  DOWN: NEXT`, which costs a fourth hint line on a paused video and
+  on a track.
+- The radio: up is the next station up the dial (it was down).
+- The row that is heard has an orange speaker (a triangle read as "push
+  right"); the timer's row says `TIMER:` and, selected, `PRESS: CHANGE`;
+  the crash screen says `CODE A`; Home's first row, STOPPED and the
+  loader's INSERT CARD say `HOLD: POWER OFF` at the Back arrow; the sleep
+  timer's time left is on Home's last line.
+- The timer's warning is the whole screen except over a video (see
+  README).
+- No "10 EPISODES" on the shelf, no "n FOUND" while scanning; a finished
+  scan says "n FOUND" once.
+- Readers of the final set (three fresh ones, two at real size): every
+  hinted action read correctly by all three. Confidence that the right
+  control was meant: Back 85–92 %, knob 80–95 % (the picture alone reads as
+  a dot or a clock face; the word VOLUME carries it), joystick directions
+  80–85 %, and the joystick's press 65, 70 and 80 %: a plain cross is taken
+  for the joystick by elimination. A cross in a ring was tried for that and
+  read no better (65, 70 %) while making the three joystick pictures harder
+  to tell apart, so the plain cross stayed. Below the 75 % aimed for, and
+  open.
+
 ## Offline evidence
 
 `player-test/run-all.sh` (all pass), sheets of screens in

@@ -1255,6 +1255,7 @@ u8 *host_linein, host_dec_task[16], host_fm_on, *host_voice_cfg;
 static int list_head;
 void *host_dvol_list = &list_head;
 static int fm_pwr, fm_bus, fm_id, fm_on, fm_muted = 1, fm_freq, fm_heard, clk192;
+static unsigned long long fm_tuned_us;
 static unsigned long long linein_due, linein_set;
 static int fm_station(int f)
 {
@@ -1375,6 +1376,7 @@ u8 fm_set_fre(void *dev, u16 fre)
 		exit(1);
 	}
 	fm_freq = fre;
+	fm_tuned_us = now_us;
 	now_us += 55000;
 	return (u8)fm_station(fre);
 }
@@ -1511,7 +1513,11 @@ static void script_tick(void)
 		struct step *s = &steps[next_step++];
 		if (!strcmp(s->kind, "key")) {
 			u8 e[8] = { 0, (u8)s->a, (u8)s->b, 0, (u8)s->c, 0, 0, 0 };
-			if (s->a == 6 && s->c == 0 && cur_kind >= 0 && allowed[cur_kind] < 16)
+			/* a click up counts for the kind that is on, but not while the
+			 * radio is silent and being tuned (a scan): what is not heard
+			 * is not turned up */
+			if (s->a == 6 && s->c == 0 && cur_kind >= 0 && allowed[cur_kind] < 16 &&
+			    !(cur_kind == 2 && fm_on && !fm_heard && now_us - fm_tuned_us < 500000))
 				allowed[cur_kind]++;
 			printf("key t=%u %d %d %d -> %s\n", t, s->a, s->b, s->c,
 			       player_key(e) ? "divoom" : "player");
