@@ -55,9 +55,14 @@ Player mapping (`key_action` in `player.c`):
 
 Two or three quick pushes of a direction come from the scanner as one event
 and are that many steps (on a playing screen: left and right only). A press
-is never repeated, and keys still waiting when the screen changes are
-dropped. Only the power button's long press switches off: the knob's press,
-held, is a mute (v25; before, any IO long press was power off).
+is never repeated. When the screen changes, the joystick's and Back's
+events still waiting are dropped; the knob's turn and press and the power
+button's hold are not (v26: they are for the speaker, not for a screen). On
+a screen that waits for "any key" (a notice, the radio's scan, "REMOVE?")
+the knob is still the volume and is not that key. Until something has been
+chosen to listen to, the knob stops at level 4, the highest the first thing
+may start at. Only the power button's long press switches off: the knob's
+press, held, is a mute (v25; before, any IO long press was power off).
 
 The AD directions are inferred from Divoom's message meanings, not measured.
 
@@ -179,7 +184,7 @@ os_time_dly (10 ms ticks, RAM) `0x1383e0`, ms clock `0x6185520`,
 soft power off `0x602938e(0)`, Bluetooth scan off
 `hci_discoverable_control 0x614b55e` / `hci_connectable_control 0x614210c`,
 Divoom BLE advertising on/off `0x6002340`.
-Idle auto-off counter: `[[0x124F70+736]+12]`, reset every second.
+Idle auto-off counter: `[[0x124F70+736]+12]`, reset every second by the player (not by the loader: its screens may switch off by Divoom's own idle rule).
 
 ## File format
 

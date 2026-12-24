@@ -41,8 +41,21 @@ What it changes in app.bin (addresses are virtual, file offset + 0x6000100):
   0x6069112  no change to Bluetooth mode after 30 minutes without sound:
              always the "not yet" branch
   0x614b570, 0x614211e  hci_discoverable_control and hci_connectable_control
-             can only clear their bit, whatever they are asked
+             can only clear their bit, whatever they are asked ("r4 = r2" in
+             place of the branch over the "r4 = r2" that follows)
   0x6002344  ble_adv_enable only ever disables
+  0x614b72e, 0x614b9b4  the Bluetooth task's commands 0 (connect to the
+             stored phones), 1 (connect to an address) and 3 (the same, for
+             SPP) do nothing: straight to the dispatcher's own exit
+             0x614bfea, where stock goes when 0x61408b2 answers "busy".
+             Divoom's power-on reconnect (0x60273e2, 0x60274ae) still counts
+             its 60 s per stored phone in 6 s steps, as it does with no
+             phone in range, but each step's command 1 sends nothing.
+  0x61445d4  no outgoing L2CAP channel: the path stock takes when it has no
+             room for one (0x614301a answers 0), which is how every outgoing
+             connection to a phone starts
+  0x616ea1c  the BLE task's "create connection" sends nothing ("rts"; one
+             caller, 0x614cb62, which ignores the result)
 Then it fixes the app and header CRCs and re-encrypts, like Divoom's tools.
 """
 import argparse
@@ -80,16 +93,19 @@ REGIONS = {
 
 # Old bytes, new bytes: every encoding here is one Divoom's own code uses
 # ("8000" rts; "1497" goto +110 at 0x60072ce; "2487" goto +142 at 0x6007ca4;
-# "8040" if (r0 != 0) goto +0 at 0x60a8212; "4420" r4 = 0 at 0x60002fa).
+# "2416" r4 = r2 at 0x60012be; "4420" r4 = 0 at 0x60002fa; "4020" r0 = 0 at
+# 0x6027420; the 4-byte goto as at 0x614b7d6).
 QUIET = [
     (0x605D2B2, bytes.fromhex("7504"), bytes.fromhex("8000")),
     (0x60688D2, bytes.fromhex("7904"), bytes.fromhex("8000")),
     (0x604AD3E, bytes.fromhex("1457"), bytes.fromhex("1497")),
     (0x60689DC, bytes.fromhex("7404"), bytes.fromhex("8000")),
     (0x6069112, bytes.fromhex("00ec4620"), bytes.fromhex("24874620")),
-    (0x614B570, bytes.fromhex("8041"), bytes.fromhex("8040")),
-    (0x614211E, bytes.fromhex("8041"), bytes.fromhex("8040")),
+    (0x614B570, bytes.fromhex("8041"), bytes.fromhex("2416")),
+    (0x614211E, bytes.fromhex("8041"), bytes.fromhex("2416")),
     (0x6002344, bytes.fromhex("0416"), bytes.fromhex("4420")),
+    (0x61445D4, bytes.fromhex("bfea21f5"), bytes.fromhex("40204020")),
+    (0x616EA1C, bytes.fromhex("1004"), bytes.fromhex("8000")),
 ]
 
 def goto4(pc, target):
@@ -155,6 +171,8 @@ def main():
         (0x6020EB2, bytes.fromhex("80ffde5d11fa"), call6(0x6020EB2, syms["lim_hook"])),
         (0x6049566, bytes.fromhex("7904"), bytes.fromhex("8000")),
         (0x60016BA, bytes.fromhex("6888bfea"), goto4(0x60016BA, syms["key_hook"])),
+        (0x614B72E, bytes.fromhex("bfeac0a8"), goto4(0x614B72E, 0x614BFEA)),
+        (0x614B9B4, bytes.fromhex("bfea7da7"), goto4(0x614B9B4, 0x614BFEA)),
     ] + QUIET
     for va, old, new in edits:
         o = APP + va - VA

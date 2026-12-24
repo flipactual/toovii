@@ -168,6 +168,7 @@ struct ctx {
 	u8 too_big;             /* the video that would not open is past what the player can seek in */
 	u32 up_ms;              /* when the knob last took the level up */
 	u8 up_n;                /* clicks up still to be taken, one every 40 ms */
+	u8 src_new;             /* the kind chosen has not been used before, and has not started yet */
 	u16 m_keep;             /* the track (+1) that played when the music library had to go */             /* no memory for two: reading one lets go of the other */
 	u32 vol_until;            /* the menu shows the volume until then */
 	/* playback */
@@ -399,6 +400,8 @@ static char *clock_str(char *d, u32 ms)
 
 /* ---------- keys ---------- */
 
+#define K_NOTHING 0xffffffffu    /* a key that flush took out of the line: no action */
+
 static s32 key_action(u32 k)
 {
 	u32 type = k >> 16, ev = (k >> 8) & 0xff, val = k & 0xff;
@@ -446,10 +449,19 @@ static s32 key_action(u32 k)
 static void power_off(struct ctx *c);
 static void sleep_set(struct ctx *c, s32 sel);
 
-/* A new screen: keys pressed for the one before are not for it. */
+/* A new screen: the joystick and Back pressed for the one before are not
+ * for it. The knob's turn and press and the power button's hold are for the
+ * speaker, whatever the screen, and stay in the line. Only places between
+ * kt and kh are written, which the key scanner's side (key_hook) leaves
+ * alone. */
 static void flush(struct ctx *c)
 {
-	c->k.kt = c->k.kh;
+	u8 i, h = c->k.kh;
+	for (i = c->k.kt; i != h; i = (i + 1) & 15) {
+		s32 a = key_action(c->k.kq[i]);
+		if (a != A_POWER && a != A_MUTE && a != A_VOLUP && a != A_VOLDN)
+			c->k.kq[i] = K_NOTHING;
+	}
 	c->rep_n = 0;
 }
 
@@ -513,6 +525,19 @@ static void bt_off(void)
 
 static void snd_service(struct ctx *c);
 static void knob_up(struct ctx *c);
+static void knob(struct ctx *c, s32 a);
+
+/* The next action for a screen that only waits for "any key" or a yes: the
+ * knob is not such a key. Its turn and press do what they do everywhere. */
+static s32 next_key(struct ctx *c)
+{
+	s32 a = next_action(c);
+	if (a == A_VOLUP || a == A_VOLDN || a == A_MUTE) {
+		knob(c, a);
+		a = A_NONE;
+	}
+	return a;
+}
 
 static void housekeeping(struct ctx *c)
 {
@@ -541,8 +566,10 @@ static void housekeeping(struct ctx *c)
 			VOICE_CFG[VOICE_PCT] = 0;
 	}
 	/* Bluetooth cannot be switched on in this firmware (mkplayer.py); it
-	 * is switched off all the same, from the first pass on. */
-	if (!c->bt_n || t - c->bt_ms >= (c->bt_n < 4 ? 2000 : 10000)) {
+	 * is told to stay off all the same: two seconds after the start, never
+	 * sooner than two seconds after the last time (the loader's rule: see
+	 * idle() there), and every ten seconds after the first few. */
+	if (t - c->bt_ms >= (c->bt_n < 4 ? BT_OFF_MS : 10000)) {
 		c->bt_ms = t;
 		if (c->bt_n < 4)
 			c->bt_n++;
@@ -813,8 +840,9 @@ static const u8 trim[] = { 0 /* videos */, 0 /* music */, 0 /* radio */, 0 /* sl
  * has faded and the sound's trim, no higher than a sound that has just
  * started has come up to (ramp), and 0 when muted or paused. The level the
  * knob is at is what Divoom keeps for the next power-on, never the faded one;
- * while the radio is on nothing is kept (app_audio_set_volume would also set
- * the radio's stage), and it is kept when the radio goes off.
+ * while the radio is on it is kept only when that is the level heard
+ * (app_audio_set_volume also sets the radio's stage), and when the radio
+ * goes off.
  */
 static void vol_apply(struct ctx *c)
 {
@@ -838,6 +866,13 @@ static void vol_apply(struct ctx *c)
 			c->fm_muted = m;
 			fm_mute(c->fm, m);
 		}
+		/* kept for the next power-on only once the stage is at the
+		 * knob's level by itself: app_audio_set_volume sets the stage
+		 * too, and would jump a level that is still coming up */
+		if (c->saved != c->vol && c->lvl == c->vol) {
+			c->saved = (s8)c->vol;
+			app_audio_set_volume(1, c->vol, 0);
+		}
 	} else if (c->saved != c->vol) {
 		c->saved = (s8)c->vol;
 		app_audio_set_volume(1, c->vol, 0);
@@ -848,6 +883,11 @@ static void set_volume(struct ctx *c, s32 v)
 {
 	if (v < 0) v = 0;
 	if (v > VOL_MAX) v = VOL_MAX;
+	/* before anything has been chosen to listen to, the knob sets the
+	 * level the first thing will start at, and that is never above the
+	 * power-on level: the number shown is the one that will be used */
+	if (c->src == 4 && v > VOL_START)
+		v = VOL_START;
 	c->vol = v;
 	vol_apply(c);
 }
@@ -867,7 +907,9 @@ static void ramp_start(struct ctx *c)
  * on at, whatever the last thing was turned up to. */
 static void source_cap(struct ctx *c, s32 kind)
 {
+	c->up_n = 0;                    /* clicks still to come were for the other kind */
 	c->src_vol[c->src] = (s8)c->vol;
+	c->src_new = c->src_vol[kind] < 0;
 	if (c->src_vol[kind] >= 0)
 		c->vol = c->src_vol[kind];
 	else if (c->vol > VOL_START)
@@ -877,6 +919,39 @@ static void source_cap(struct ctx *c, s32 kind)
 	c->src = (u8)kind;
 	if (kind)
 		c->was_video = 0;
+}
+
+/* The kind chosen did not start: when that was its first time, it has not
+ * been used, and its first time is still to come (capped as ever). */
+static void source_undo(struct ctx *c)
+{
+	if (c->src_new) {
+		c->src_vol[c->src] = -1;
+		c->src = 4;
+		c->src_new = 0;
+	}
+}
+
+/* Sound of the kind that is on is about to be started. A kind that starts
+ * without having been chosen (the next track by itself, after the one
+ * chosen would not play) is taken up as if it had been. Whether a first use
+ * counts is settled when the decoder says it runs, or that it cannot
+ * (source_settle). */
+static void source_used(struct ctx *c)
+{
+	s32 kind = c->s_kind;           /* S_OFF, a video's sound, is kind 0 */
+	if (c->src != kind)
+		source_cap(c, kind);
+}
+
+static void source_settle(struct ctx *c)
+{
+	if (!c->src_new)
+		return;
+	if (c->a_err)
+		source_undo(c);
+	else if (c->afd && c->a_run)
+		c->src_new = 0;
 }
 
 /*
@@ -901,6 +976,7 @@ static void dec_open(struct ctx *c, const char *carrier, u32 type, s32 own)
 		return;
 	}
 	c->dvol = d;
+	source_used(c);
 	c->lvl = -1;
 	vol_apply(c);
 	c->ah.pos = 0;
@@ -1615,8 +1691,10 @@ static void video_close(struct ctx *c)
 {
 	/* the decoder is the video's only when no music or sleep sound is on:
 	 * the shelf opens videos for their stills while the music plays */
-	if (c->s_kind == S_OFF)
+	if (c->s_kind == S_OFF) {
 		audio_stop(c);
+		c->up_n = 0;                /* clicks still to come were for that sound */
+	}
 	if (c->vf)
 		fclose(c->vf);
 	c->vf = 0;
@@ -1706,8 +1784,11 @@ static s32 play(struct ctx *c, s32 i)
 		source_cap(c, 0);
 	c->was_video = 1;
 	c->too_big = 0;
-	if (!video_open(c, i))
+	if (!video_open(c, i)) {
+		source_undo(c);
 		return P_ERROR;
+	}
+	c->src_new = 0;                 /* a video without sound has been used too */
 	flush(c);
 	ramp_start(c);
 	c->shown = -1;
@@ -1870,6 +1951,7 @@ static const char *playing(struct ctx *c);
 /* Stops whatever is on, gently: the level goes to 0 before the stream does. */
 static void snd_stop(struct ctx *c)
 {
+	c->up_n = 0;                    /* clicks still to come were for the sound that stops */
 	if (c->s_kind == S_RADIO)
 		radio_off(c);
 	if (c->afd && !c->a_end && c->dvol && c->s_kind != S_OFF && !c->s_paused && c->lvl) {
@@ -2214,6 +2296,7 @@ static void snd_service(struct ctx *c)
 {
 	u32 t = now();
 	knob_up(c);
+	source_settle(c);               /* before a track that will not play is passed over, below */
 	if (c->ramp < VOL_MAX && t - c->ramp_ms >= RAMP_MS &&
 	    (c->s_kind == S_RADIO || (c->afd && c->a_run))) {
 		c->ramp_ms = t;
@@ -2461,18 +2544,29 @@ static void radio_off(struct ctx *c)
  * entry (0x6054388), the bus, ask the chip who it is, set it up, the
  * amplifier's FM setting, then the stream.
  *
+ * The chip is asked who it is before anything that plays is stopped, with
+ * that sound taken down to 0 for the moment (the power, the clock and the
+ * bus change under it): with no chip it comes back up and plays on.
+ *
  * Nothing is heard until the stream's volume stage is there and at 0: the
  * chip stays muted through all of it. The stage is made at full level and
- * given the saved music level by the stock handler (0x6058c3c), which is
- * the knob's, capped; the player then sets it to 0, takes the chip's mute
- * off and brings the level up a step at a time (snd_service).
+ * given the saved music level by the stock handler (0x6058c3c); that level
+ * is saved as 0 first, so the stage never holds more than 0 before the
+ * player takes the chip's mute off and brings the level up a step at a time
+ * (snd_service). The knob's level is saved again when the stage has reached
+ * it (vol_apply).
  * 0: the chip does not answer. -1: the stream did not start.
  */
 static s32 radio_on(struct ctx *c)
 {
 	u32 t;
-	snd_stop(c);
-	source_cap(c, S_RADIO);
+	if (c->s_kind == S_RADIO)
+		snd_stop(c);
+	if (c->afd && !c->a_end && c->lvl > 0) {
+		c->ramp = 0;
+		vol_apply(c);
+		sleep_ms(120);
+	}
 	zero(c->fm, sizeof c->fm);
 	c->fm[1] = 50;                  /* the bus delay Divoom's board file gives (0x60b6da5) */
 	fm_power(1);
@@ -2483,8 +2577,11 @@ static s32 radio_on(struct ctx *c)
 	if (!fm_read_id(c->fm)) {
 		FM_ON = 0;
 		fm_power(0);
+		ramp_start(c);              /* what was playing plays on, up from 0 */
 		return 0;
 	}
+	snd_stop(c);
+	source_cap(c, S_RADIO);
 	fm_init(c->fm);
 	fm_mute(c->fm, 1);
 	c->fm_muted = 1;
@@ -2493,30 +2590,30 @@ static s32 radio_on(struct ctx *c)
 		c->fm_freq = c->fm_n ? c->fm_pre[0] : FM_LOW;
 	fm_set_fre(c->fm, c->fm_freq);
 	fm_amp(0);
-	c->saved = (s8)c->vol;
-	app_audio_set_volume(1, c->vol, 0);
-	if (!linein_open()) {
-		radio_off(c);
-		return -1;
-	}
+	c->saved = 0;
+	app_audio_set_volume(1, 0, 0);
+	if (!linein_open())
+		goto fail;
 	for (t = now(); !DVOL_LIST || !dvol_find(DVOL_LIST, LINEIN_NAME); nap())
-		if (now() - t > 2000 || !LINEIN_DEC) {
-			radio_off(c);
-			return -1;
-		}
+		if (now() - t > 2000 || !LINEIN_DEC)
+			goto fail;
 	/* the stock handler sets the stage to the saved level right after it
-	 * has made it (0x6058c3c): let it, before the stage is set to 0 */
+	 * has made it (0x6058c3c): let it, before the chip's mute comes off */
 	for (t = now(); now() - t < 100; nap())
 		wdt_clear();
-	if (!LINEIN_DEC) {
-		radio_off(c);
-		return -1;
-	}
+	if (!LINEIN_DEC)
+		goto fail;
 	c->s_kind = S_RADIO;
+	c->src_new = 0;                 /* the radio has been used now */
 	c->lvl = -1;
 	ramp_start(c);
 	vol_apply(c);                   /* the stage to 0, then the chip's mute off */
 	return 1;
+fail:
+	radio_off(c);
+	source_undo(c);
+	vol_apply(c);                   /* Divoom keeps the knob's level again, not 0 */
+	return -1;
 }
 
 /* ---------- menus ---------- */
@@ -2685,7 +2782,7 @@ static void notice(struct ctx *c, const char *big, const char *l1, const char *l
 	message(c, big, l1, l2);
 	while (now() - t < 3000) {
 		housekeeping(c);
-		if (next_action(c) != A_NONE)
+		if (next_key(c) != A_NONE)
 			break;
 		if (warn_due(c))
 			message(c, big, l1, l2);
@@ -2983,6 +3080,8 @@ static void music(struct ctx *c)
 						source_cap(c, S_MUSIC);     /* music after something else, or after nothing */
 					}
 					music_play(c, ep_video(c, c->lb->sel));
+					if (c->a_err)
+						source_undo(c);
 				}
 				music_screen(c);
 				if (c->s_kind == S_MUSIC && album_of(c, c->s_item) == c->lb->shw)
@@ -3054,6 +3153,8 @@ static void sleep_sounds(struct ctx *c)
 				snd_stop(c);
 				source_cap(c, S_NOISE);
 				noise_play(c, c->noise_id[m.sel - 1]);
+				if (c->a_err)
+					source_undo(c);
 			}
 			break;
 		case A_LEFT: case A_BACK:
@@ -3123,14 +3224,23 @@ static s32 radio_head(struct ctx *c, u8 *fb, s32 y)
  * of the band and has found some: stopped by a key, or with nothing found,
  * the saved ones stay as they were.
  */
+static s32 radio_start(struct ctx *c, u32 f);
+
 static void radio_scan(struct ctx *c)
 {
-	u16 keep[FM_MAX], back = c->fm_freq;
+	u16 keep[FM_MAX], back;
+	s32 mine = 0;
 	u32 f;
 	s32 i, kept = c->fm_n, done = 0;
 	char l1[24], l2[24], *e;
+	if (!radio_is_on(c)) {
+		if (!radio_start(c, 0))
+			return;
+		mine = 1;                   /* the scan switched the radio on */
+	}
 	for (i = 0; i < kept; i++)
 		keep[i] = c->fm_pre[i];
+	back = c->fm_freq;
 	c->fm_n = 0;
 	flush(c);
 	c->fm_hold = 1;                 /* muted until it is tuned again, whatever the knob does */
@@ -3139,8 +3249,8 @@ static void radio_scan(struct ctx *c)
 		housekeeping(c);
 		if (c->s_kind != S_RADIO)
 			return;                 /* the sleep timer is not this function's to outlive */
-		if (next_action(c) != A_NONE)
-			break;                  /* any key: stop, and nothing changes */
+		if (next_key(c) != A_NONE)
+			break;                  /* any key but the knob: stop, and nothing changes */
 		if (fm_set_fre(c->fm, (u16)f))
 			radio_add(c, f);
 		nap();
@@ -3160,6 +3270,10 @@ static void radio_scan(struct ctx *c)
 		c->fm_n = (u8)kept;
 		for (i = 0; i < kept; i++)
 			c->fm_pre[i] = keep[i];
+		/* a scan that switched the radio on and found nothing to play
+		 * does not leave it on, hissing between stations */
+		if (mine && c->s_kind == S_RADIO)
+			snd_stop(c);
 		notice(c, done ? "NONE FOUND" : "STOPPED", "THE SAVED STATIONS", "ARE AS THEY WERE");
 	}
 	flush(c);
@@ -3181,7 +3295,7 @@ static s32 radio_ask(struct ctx *c, u32 f)
 	message(c, "REMOVE?", l1, "PRESS: YES   OTHER: NO");
 	while (now() - t < 10000) {
 		housekeeping(c);
-		a = next_action(c);
+		a = next_key(c);
 		if (a != A_NONE)
 			return a == A_OK;
 		nap();
@@ -3295,9 +3409,9 @@ static void radio(struct ctx *c)
 				radio_add(c, c->fm_freq);
 				radio_save(c);
 				m.sel = radio_find(c, c->fm_freq) + 1;
-			} else if (on || radio_start(c, 0)) {
+			} else {
 				radio_scan(c);
-				m.sel = 1;
+				m.sel = radio_is_on(c) ? 1 : 0;
 			}
 			break;
 		case A_BACK:
@@ -3505,7 +3619,6 @@ void player_main(void *arg)
 	c->src = 4;
 	for (n = 0; n < 5; n++)
 		c->src_vol[n] = -1;
-	bt_off();
 	c->start_ms = now();
 	c->key_ms = c->start_ms;
 	c->house_ms = c->start_ms;

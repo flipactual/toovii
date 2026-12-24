@@ -417,13 +417,13 @@ differ):
 | The RTC alarm is set for the next alarm, also at power-off (0x604f41e, 0x604f470 -> 0x604ad38), which is what would switch the speaker on at alarm time | 0x604ad38 | 0x604ad3e `1457` -> `1497`: always the branch for "no alarm" (0x604adae: `0x604ad18(0)`, alarm off) |
 | Sleep aid starts its sound (0x6027734 or 0x605d4f8) | state [Divoom+1876] = 1 -> 0x6069542 -> 0x60689dc; also 0x606b040 | 0x60689dc `7404` -> `8000`. The state is zeroed at start (0x604c512) and only menu or app handlers set it, so this is a second lock. |
 | Switch to Bluetooth mode after 1800 s with nothing playing, when the app id [Divoom+22] is 5 | 0x60690f2..0x6069124 -> 0x6026084(0) | 0x6069112 `00ec4620` -> `24874620`: always the "not yet" branch (0x60691a2) |
-| Bluetooth made discoverable or connectable; BLE advertising | `hci_discoverable_control` 0x614b55e, `hci_connectable_control` 0x614210c (the only two senders of Write_Scan_Enable, through 0x6170036); `ble_adv_enable` 0x6002340 (the only user of op 1 of 0x61404a0) | 0x614b570 and 0x614211e `8041` -> `8040`: the bit can only be cleared. 0x6002344 `0416` -> `4420` (r4 = 0): it only disables. So there is no window: from the first instruction nothing in this firmware can switch them on. The loader's `idle()` and the player (first pass, then every 2 s, then 10 s) still call all three with 0. |
+| Bluetooth made discoverable or connectable; BLE advertising | `hci_discoverable_control` 0x614b55e, `hci_connectable_control` 0x614210c (the only two senders of Write_Scan_Enable, through 0x6170036); `ble_adv_enable` 0x6002340 (the only user of op 1 of 0x61404a0) | 0x614b570 and 0x614211e `8041` -> `2416` (v26; v25 had `8040`, an encoding stock never uses): `r4 = r2` in place of the branch over the `r4 = r2` that follows, so the bit can only be cleared. 0x6002344 `0416` -> `4420` (r4 = 0): it only disables. So there is no window: from the first instruction nothing in this firmware can switch them on. The loader's `idle()` and the player still call all three with 0, since v26 no sooner than 2 s apart and not in the first seconds (round 4). |
 | Power-on tone | 0x60672e8 | skipped when the voice byte is 0 (0x60276b0), which is saved as 0 since v23 |
 | Power-off and flat-battery voice (tones 9, 49), prompts 0 and 8, tone 46 | 0x6067696, 0x6029078, 0x60277b2, 0x6068fd6 | governed by the voice byte: level 0. 0x6027734 itself is not patched: the flat-battery power-off waits for its end callback. |
 | Countdown tool (tone 41, 5 s, ignores the voice byte) | 0x60696ae, when [Divoom+720] status is 1 | set only from Divoom's menu or app: not reachable (no Divoom screen, keys go to the player, Bluetooth off). Not patched. |
 | Focus timer (ids 0x20000001+n) | 0x6069eea, 0x6069f42 when [[Divoom+804]+480] is not 0 | the same |
 | White-noise countdown | 0x6068810 | only counts down to a power-off, and only in app 14 |
-| Idle power-off | 0x6069228 -> 0x60661fa, counter [[Divoom+736]+12] against the setting [config+332] | the player and the loader zero the counter every second (`IDLE_STATE[3]`), as before |
+| Idle power-off | 0x6069228 -> 0x60661fa, counter [[Divoom+736]+12] against the setting [config+332] | the player zeroes the counter every second (`IDLE_STATE[3]`), as before. The loader does not (v25's note here said it did): on INSERT CARD, BAD FILE and STOPPED Divoom's own idle power-off stays as it is, which suits a battery. It runs only if the setting is not 0 and [[Divoom+736]+6] is 0 (0x6069210), ends in the same 0x60661fa the loader's own power-off calls, and says nothing: the loader keeps the voice byte at 0 on every pass. |
 | Hourly chime | — | none in this firmware (no string, no path) |
 | Charger, card, battery-low, Bluetooth-connect tones | — | none found outside the prompt wrappers above (voice byte); the event handlers were not each traced |
 | Wi-Fi | — | no driver or network stack in app.bin (no ssid/wpa/lwip/dhcp/sdio strings); only Divoom's app-protocol command names |
@@ -516,6 +516,146 @@ round leaves: 3 blocks, 0 files), and its clock rolls months and years.
 New scripts: v5, v6, v7, v9, k2, k3, k4, r10, u1, u2, m0, m1, b2, l-knob,
 `parts.py`; sheet `n-round3.png`.
 
+## Review round 4 (v26)
+
+### Flash
+
+| What | Where | v26 |
+| --- | --- | --- |
+| The speaker calls the last paired phone at power-on. Divoom's start-up (0x6028652..0x602865c) loads the stored phones, `0x60273e2` arms 60 s ([Divoom+3048] = 60000) when one is stored and config byte 259 is not 0, and `0x60274ae` then sends Bluetooth command 1 (connect to this address) every 6 s through `0x61413f2`. 0x6028cc6 sends command 0 (connect to the stored list). | the Bluetooth task's dispatcher 0x614b63a: table at 0x614b700, case 0 at 0x614b72e, case 1 at 0x614b9b4, case 3 (0x614b9b0, the same for SPP) falls into case 1 | 0x614b72e `bfeac0a8` and 0x614b9b4 `bfea7da7` (both `call 0x61408b2`) become a 4-byte goto to 0x614bfea, the dispatcher's own exit, which takes the command off the queue. It is where stock itself goes from both places when 0x61408b2 answers non-zero. Commands 0, 1 and 3 do nothing. |
+| Anything else that would open a connection to a phone: every outgoing L2CAP channel (SDP, A2DP, AVRCP, HFP, SPP; eight callers) goes through 0x61445ca | 0x61445d4, `call 0x614301a` (get a channel block) | `bfea21f5` -> `40204020` (`r0 = 0` twice): the path stock takes when it has no block to give (`r4 = r0; if (r4 == 0) goto 0x6144688`, return). With the three commands gone and the scan bits clear-only nothing should reach it. |
+| BLE as a central: the BLE task's dispatcher 0x614c93a has a "create connection" case (30, at 0x614cb60) -> 0x616ea1c, which posts HCI 0x200d | 0x616ea1c | `1004` -> `8000` (rts). One caller, which ignores the result. Who would send case 30 was not found (0x61404a2 is reached through a pointer). |
+
+Not patched, on purpose: **0x6027400**. The review proposed `7059` -> `f799`
+there so that the 60 s are never armed. That hangs Divoom's task when a
+phone is stored: `0x60274ae` loops (0x602750c..0x6027534) until either the
+60 s are armed or the count of stored phones still to try
+(`0x61416e8(0)`, bits 3..5 of byte 314 at 0x12be98) is 0, and the only
+thing that counts it down is `0x614174e(1)` at 0x6027404, behind the
+patched branch. With the branch always taken the count never falls, the
+60 s are never armed, and the loop never ends (it also posts command 18 on
+every turn). So the 60 s are left as they are: this is the path stock
+takes when the phone is not in range, 6 s steps that each send command 1
+(now nothing) and `0x6027428(0)` (commands 12 and 14, scans off), then the
+next stored phone, then `0x6027428(1)` (commands 13 and 15, which ask for
+the scan bits on and can only clear them). Nothing in it waits for an
+answer: `0x61413f2` only puts a byte in a 16-place queue, and the
+countdown is by the timer (0x615f004, 6000 ms), not by a page-timeout
+event.
+
+Other paths looked at: reconnecting after a lost link (0x6028dea..0x6028f74)
+is in the handler of events from a link, which cannot exist; page and
+inquiry scan are the two clear-only bits; commands 13 and 15 are covered by
+the same. Not followed: every HCI command the stack could send by itself
+(remote name request, inquiry); those make no link to a phone.
+
+**The loader's Bluetooth calls** (3): each HCI call posts to the
+controller's task and, for as long as the answer is "queue full" (21),
+waits two ticks and posts again (0x6164732). Any other answer, such as no
+such task yet, is dropped. `idle()` now calls the three not before 3 s
+after it starts and then once in 2 s (`keyq.bt_ms`); the player calls them
+2 s after it starts, every 2 s four times, then every 10 s, and no longer
+at its start. The test program refuses a call in the first 2 s or within
+2 s of the last.
+
+**An alarm armed before the flash** (4): nothing added to the loader. With
+v25's patch at 0x604ad3e, `0x604ad38` always ends in `0x604ad18(0)`: device
+ioctl 38 with 0 on the RTC, stock's own "no alarm". It is called at every
+start: Divoom's init 0x6054fb6 opens the RTC (0x60557e2), then
+0x60559f6 -> 0x604db86 -> 0x604c350 -> 0x604d4ce -> `0x604add4`, every path
+of which ends in `0x604ad38` (0x604b06c, 0x604b088, 0x604b0b4); and at
+power-off when an alarm had been stored (0x604f41e, 0x604f470). So the
+first start after the flash should clear an alarm armed before it, and the
+speaker would then not switch itself on for it at all. Not proven: that
+ioctl 38 with 0 clears an alarm already in the RTC's registers (it is what
+stock does when the last alarm is deleted), and that no early way out of
+0x604c350 skips the call (four jumps pass over it: 0x604c4a8, 0x604c8c8,
+0x604c92e, 0x604c946, not followed). If it does switch itself on once, it
+comes up in the player, silent.
+
+### TOOVII.BIN
+
+- **Clicks still to come** (5): `up_n` is cleared in `source_cap`,
+  `snd_stop` and `video_close`.
+- **A first start that fails** (6): `source_cap` notes a first use
+  (`src_new`). It counts only when the decoder says it runs (event 6,
+  `source_settle` in `snd_service`), when the radio's stream is up, or
+  when a video is open. `source_undo` (a video that will not open, a
+  track or sleep sound the decoder refuses, at once or by event 7, the
+  radio's stream not starting) puts the kind back to "not used yet" and
+  the knob back to "nothing chosen". A track that starts by itself after
+  one that would not play is capped as a first use again (`source_used`
+  in `dec_open`): an album whose first tracks are all broken leaves the
+  knob at 4 at most, and the next album starts there (v13; the review's
+  own script reached level 5 of 4 before this).
+- **A scan that switched the radio on** (7): `radio_scan` switches it on
+  itself when it is off, and off again when nothing was saved (STOPPED,
+  NONE FOUND). Started with the radio on, it leaves it on.
+- **No FM chip** (8): `radio_on` asks the chip who it is before it stops
+  anything. What plays is taken to level 0 first (120 ms), because the
+  chip's power, the 192 MHz clock and the bus are switched under it; with
+  no chip it comes back up a level at a time and plays on. On the speaker
+  that is about a third of a second of silence in the music.
+- **The radio's first level** (9): the saved level is set to 0 before the
+  stream opens, so the stage the stock handler makes holds 0, not the
+  knob's level, while the chip is muted. The knob's level is saved again
+  (`app_audio_set_volume`, which also sets the stage) only when it is the
+  level heard (`vol_apply`); the test program stops if the handler is
+  given anything but 0.
+- **The knob on "any key" screens** (10): `next_key` gives the knob's
+  turn and press to `knob()` and reports no key. The scan, "REMOVE?" and
+  the notices use it.
+- **Screen changes** (11): `flush` takes out the joystick's and Back's
+  events only (it overwrites them in place, between `kt` and `kh`, which
+  the key scanner's side does not touch). The knob's turn and press and
+  the power button's hold stay.
+- **The knob before anything is chosen** (12): the second of the two
+  ways offered. Until something has been chosen to listen to (`src` 4),
+  the knob stops at 4: it sets the level the first thing starts at, and
+  the number on the screen is the one used. Chosen over showing each
+  source's level because on Home there is no source yet to show the level
+  of, and one rule ("nothing chosen: 4 at most") is easier to hold than a
+  number that changes with the row. Still as before: once something has
+  played, the knob with nothing playing moves the level of the kind that
+  played last, and a kind not used yet still starts at 4 at most.
+
+### toovii-add
+
+- **Parts** (13): every part is written as `.toovii-<pid>-<n>.part` and
+  they are renamed when all are whole, the last part first, so "Part 1"
+  is there only when the rest are. Each part's header says which part it
+  is and of how many (two u16 after `audio_delay_ms`; the player does not
+  read them), and "already there" wants them all. Leftover `.part` files
+  are removed at the next run.
+- **Long names**: the player keeps 127 characters of a name. A part whose
+  name would be longer is cut before " (Part n)", so the number is always
+  shown and two parts never have the same name on the speaker. The cut
+  also keeps the whole name inside the five lines of 25 the list shows
+  for the chosen row (`shown_whole`, the player's own line breaking), so
+  "(Part n)" is on the screen and not behind the dots (the stock
+  scan gives files in directory order, not by name, and the player's own
+  sort would have nothing to tell them apart by).
+- **Clusters** (15): a note when the card's clusters are under 16 KB
+  (`statvfs` of a FAT or exFAT volume; not tried on a real card here).
+
+### The test program
+
+- The watchdog check: `fscan` and `fselect` now check the time since the
+  last feed before they count as one (they did not).
+- A seek costs 2.5 ms for every 512-byte sector of the FAT walked (128
+  clusters; from the file's start for a seek back): 2.56 s to the sound
+  of a 2 GiB video with 16 KB clusters, 10.2 s with 4 KB (`HOST_CLUSTER`),
+  which the 4 s line stops (`b2-4k`). The longest seek is on each
+  script's last line (`seek=`).
+- New refusals: a Bluetooth call in the first 2 s or within 2 s of the
+  last; the radio's stage made with a saved level other than 0.
+- The script file may have 8192 steps (it had 256, and wrote past them).
+- The review's own 68 scripts, on five cards each, run clean (340 runs).
+- New scripts: r11, r12, r13, v10, v11, v12, v13, k5, b3, `add-test.sh`; new
+  checks on r4, r4b, r1, r10; sheet `n-round4.png`. Each of the player's
+  fixes was taken out again in a copy and the script for it failed
+  (items 3, 5, 6, 7, 8, 9, 10, 11, 12).
+
 ## Offline evidence
 
 `player-test/run-all.sh` (all pass), sheets of screens in
@@ -553,9 +693,11 @@ sound still on or with Divoom's voices on.
 9. Radio, all of it: that an RDA5807 is fitted and answers, PG00 is its
    power, the line-in route (source 0x18) carries its sound, that the stage
    "music_linein" appears within the 2 s the player waits, no thump when the
-   stream opens (the stage is at the saved level for a moment with the chip
-   muted: silent only if the chip's mute is clean), the RSSI bits,
-   reception and the antenna.
+   stream opens (since v26 the stage holds 0 from the start, if the stock
+   handler takes the saved level as read at 0x6058c3c), the RSSI bits,
+   reception and the antenna. That asking the chip who it is while music
+   plays (at level 0) does not disturb the music: power, clock and bus
+   change under a running decoder.
 10. Writing `TOOVIIFM.TXT` at all (a new 8.3 name with "w+", as Divoom
     writes songlist.txt).
 11. That the joystick's press sends a long-press event (type 1, as the
@@ -567,16 +709,22 @@ sound still on or with Divoom's voices on.
     it, which is why the alarm is patched out in v25.
 13. That the clock holds the right time; backlight at 10 % readable and not
     flickering; text sizes on the real panel.
-14. v25's eight new patches have not run: that the RTC alarm event really
-    comes through 0x602b58a, that nothing else needs `ble_adv_enable(1)` or
-    the scan bits to boot, and that a paired phone is not called by the
-    speaker itself at power-on (an outgoing connection: there is an
-    "auto_connect_flag" and a connect-by-address case near 0x614b9e4 whose
-    sender was not traced; the patches and bt_off only stop incoming ones).
+14. v25's eight patches and v26's four have not run: that the RTC alarm
+    event really comes through 0x602b58a, that nothing needs
+    `ble_adv_enable(1)`, the scan bits, Bluetooth commands 0, 1 and 3 or an
+    outgoing L2CAP channel to boot, and that the dispatcher's case 1 is
+    the only way a stored phone is called at power-on (the senders of
+    commands 0 and 1 were listed; the stack's own lower layers were not
+    read to the HCI command).
 15. Which app id Divoom's task is in under the player ([Divoom+22]); the
     30-minute switch to Bluetooth mode is patched out whatever it is.
 16. How long the stock seek takes to the end of a 2 GiB file, against the
-    watchdog (it does not feed it).
+    watchdog (it does not feed it): the test program's 2.5 ms a FAT sector
+    is a model, and whether the stock seek walks on from where the file
+    is, or from its start each time, was not read.
 17. That noise at these gains sounds as loud as talk on this speaker: the
     match is by BS.1770 on the samples, not by ear, and a small speaker
     gives brown noise's bass less than the measure assumes.
+18. That Divoom's idle power-off does run on the loader's screens (what
+    stock counts as idle there, and the setting's value on this speaker).
+19. toovii-add's reading of a real card's cluster size.

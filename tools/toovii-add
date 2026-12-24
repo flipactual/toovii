@@ -52,9 +52,18 @@ AUDIO_DELAY_MS = 120
 # minutes at 12 frames a second. A longer one is put on the card in parts.
 # (TOOVII_MAX_BYTES is for the tests.)
 MAX_BYTES = int(os.environ.get("TOOVII_MAX_BYTES", 0x7FF00000))
+# The speaker walks a file's chain of clusters to find a place in it; with
+# small clusters that takes long near the end of a long video.
+MIN_CLUSTER = 16384
+# The player keeps 127 characters of a name, and its list shows the chosen
+# one on up to 5 lines of 25, broken at spaces: a part's "(Part n)" must be
+# in what is shown.
+NAME_MAX, LIST_CHARS, LIST_LINES = 127, 25, 5
 # magic, w, h, fps_milli, nframes, frame_off, frame_size, audio_off,
-# audio_size, afr_bytes, afr_us, duration_ms, audio_delay_ms, 4 reserved, title
-HEADER = struct.Struct("<IHHIIIIIIIIII16x64s")
+# audio_size, afr_bytes, afr_us, duration_ms, audio_delay_ms, which part this
+# is and of how many (0, 0: a whole video; the player does not read them),
+# 3 reserved, title
+HEADER = struct.Struct("<IHHIIIIIIIIIIHH12x64s")
 EXT = {".mp4", ".m4v", ".mov", ".mkv", ".avi", ".webm", ".mpg", ".mpeg", ".ts", ".wmv", ".flv", ".3gp"}
 QUIET = "loudnorm=I=-24:TP=-3:LRA=11"
 HERE = os.path.dirname(os.path.realpath(__file__))
@@ -237,7 +246,61 @@ def parts_of(nframes, fps_milli, audio_len):
 
 
 def part_name(stem, k, n):
-    return stem if n == 1 else "%s (Part %d)" % (stem, k + 1)
+    """A part's name: the video's, then which part. A name too long for the
+    player to show to its end is cut so that the part's number still is."""
+    if n == 1:
+        return stem
+    tail = " (Part %d)" % (k + 1)
+    while len((stem + tail).encode("utf-16-le")) // 2 > NAME_MAX or not shown_whole(stem.rstrip(". ") + tail):
+        stem = stem[:-1]
+    return stem.rstrip(". ") + tail
+
+
+def shown_whole(name):
+    """True when the player's list shows all of the name (wrap in player.c)."""
+    for _ in range(LIST_LINES):
+        cut = len(name)
+        if cut > LIST_CHARS:
+            cut = LIST_CHARS
+            for i in range(LIST_CHARS, 0, -1):
+                if name[i] == " ":
+                    cut = i
+                    break
+        name = name[cut:].lstrip(" ")
+        if not name:
+            return True
+    return False
+
+
+def parts_there(part1):
+    """True when the video is on the card in parts, all of them. The parts
+    get their names last part first, so a first part means the rest were
+    written; one that says how many there are is checked against that."""
+    try:
+        with open(part1, "rb") as f:
+            hd = HEADER.unpack(f.read(HEADER.size))
+    except (OSError, struct.error):
+        return False
+    if hd[0] != MAGIC:
+        return False
+    k, n = hd[13], hd[14]
+    if not n:
+        return True     # made before parts were counted
+    stem = os.path.basename(part1)[:-len(" (Part 1).tvv")]
+    return k == 1 and all(read_header(os.path.join(os.path.dirname(part1), part_name(stem, i, n) + ".tvv"))
+                          for i in range(n))
+
+
+def cluster_of(card):
+    """The card's cluster size in bytes, or None when it cannot be told."""
+    if os.environ.get("TOOVII_CLUSTER"):        # for the tests
+        return int(os.environ["TOOVII_CLUSTER"])
+    out = subprocess.run(["mount"], stdout=subprocess.PIPE).stdout.decode()
+    real = os.path.realpath(card)
+    for m in re.finditer(r" on (/.+?) \((msdos|exfat)", out):
+        if real == m.group(1) or real.startswith(m.group(1).rstrip("/") + "/"):
+            return os.statvfs(real).f_frsize
+    return None
 
 
 def convert(src, folder, stem, fps, quiet, loose=False):
@@ -273,41 +336,63 @@ def convert(src, folder, stem, fps, quiet, loose=False):
             # so the player goes from one to the next
             folder = os.path.join(folder, stem)
             os.makedirs(folder, exist_ok=True)
-        for k, (first, nframes) in enumerate(parts):
-            name = part_name(stem, k, len(parts))
-            dst = os.path.join(folder, name + ".tvv")
-            # the sound of these frames: whole MP3 frames (made with no bit
-            # reservoir, so each stands by itself); the last part takes
-            # whatever sound is left
-            a0 = min(aframes, first * 1000000000 // fps_milli // AFR_US)
-            a1 = aframes if k + 1 == len(parts) else min(aframes, (first + nframes) * 1000000000 // fps_milli // AFR_US)
-            sound = audio[a0 * AFR_BYTES:a1 * AFR_BYTES]
-            duration = max(nframes * 1000000 // fps_milli, len(sound) // AFR_BYTES * AFR_US // 1000)
-            frame_off = 512
-            audio_off = frame_off + nframes * FRAME
-            audio_off = (audio_off + 511) // 512 * 512
-            if audio_off + len(sound) > 0x7FFFFFFF:
-                die("%s would be over 2 GiB" % name)
-            hd = HEADER.pack(MAGIC, W, H, fps_milli, nframes, frame_off, FRAME,
-                             audio_off if sound else 0, len(sound), AFR_BYTES, AFR_US,
-                             duration, AUDIO_DELAY_MS, name.encode("latin-1", "replace")[:63])
-            part = dst + ".part"
-            with open(part, "wb") as out:
-                out.write(hd.ljust(512, b"\0"))
-                with open(raw, "rb") as r:
-                    r.seek(first * FRAME)
-                    left = nframes * FRAME
-                    while left:
-                        buf = r.read(min(left, 1 << 20))
-                        if not buf:
-                            die("the converted video is shorter than it was")
-                        out.write(buf)
-                        left -= len(buf)
-                if sound:
-                    out.seek(audio_off)
-                    out.write(sound)
-            os.replace(part, dst)
-            done.append((name, nframes, duration, len(sound)))
+        # every part is written under another name and gets its own only
+        # when all are whole, the first part last: a conversion that is
+        # stopped leaves nothing that looks like the video, or like its start
+        for old in os.listdir(folder):
+            if old.startswith(".toovii-") and old.endswith(".part"):
+                os.remove(os.path.join(folder, old))
+        temps = []
+        try:
+            for k, (first, nframes) in enumerate(parts):
+                name = part_name(stem, k, len(parts))
+                dst = os.path.join(folder, name + ".tvv")
+                # the sound of these frames: whole MP3 frames (made with no bit
+                # reservoir, so each stands by itself); the last part takes
+                # whatever sound is left
+                a0 = min(aframes, first * 1000000000 // fps_milli // AFR_US)
+                a1 = aframes if k + 1 == len(parts) else min(aframes, (first + nframes) * 1000000000 // fps_milli // AFR_US)
+                sound = audio[a0 * AFR_BYTES:a1 * AFR_BYTES]
+                duration = max(nframes * 1000000 // fps_milli, len(sound) // AFR_BYTES * AFR_US // 1000)
+                frame_off = 512
+                audio_off = frame_off + nframes * FRAME
+                audio_off = (audio_off + 511) // 512 * 512
+                if audio_off + len(sound) > 0x7FFFFFFF:
+                    die("%s would be over 2 GiB" % name)
+                many = len(parts) > 1
+                hd = HEADER.pack(MAGIC, W, H, fps_milli, nframes, frame_off, FRAME,
+                                 audio_off if sound else 0, len(sound), AFR_BYTES, AFR_US,
+                                 duration, AUDIO_DELAY_MS, k + 1 if many else 0, len(parts) if many else 0,
+                                 name.encode("latin-1", "replace")[:63])
+                part = os.path.join(folder, ".toovii-%d-%d.part" % (os.getpid(), k + 1))
+                temps.append((part, dst))
+                with open(part, "wb") as out:
+                    out.write(hd.ljust(512, b"\0"))
+                    with open(raw, "rb") as r:
+                        r.seek(first * FRAME)
+                        left = nframes * FRAME
+                        while left:
+                            buf = r.read(min(left, 1 << 20))
+                            if not buf:
+                                die("the converted video is shorter than it was")
+                            out.write(buf)
+                            left -= len(buf)
+                    if sound:
+                        out.seek(audio_off)
+                        out.write(sound)
+                done.append((name, nframes, duration, len(sound)))
+            if os.environ.get("TOOVII_STOP_BEFORE_NAMES"):     # for the tests: as if stopped here
+                os._exit(3)
+            # a first part from before would say "all here" while the others
+            # are being replaced: it goes first
+            if len(parts) > 1 and os.path.exists(temps[0][1]):
+                os.remove(temps[0][1])
+            for part, dst in reversed(temps):
+                os.replace(part, dst)
+        finally:
+            for part, dst in temps:
+                if os.path.exists(part):
+                    os.remove(part)
         return done
 
 
@@ -353,6 +438,13 @@ def main():
                 die("needs %s: brew install ffmpeg" % tool)
     card = find_card(a.card)
     vdir = os.path.join(card, "VIDEOS")
+    cl = cluster_of(card) if jobs else None
+    if cl and cl < MIN_CLUSTER:
+        print("note: this card has %d KB clusters. The speaker finds its place in a video by walking\n"
+              "      the card's table, and with clusters under 16 KB that may take so long near the end\n"
+              "      of a long video that it restarts. Erasing the card with 16 KB clusters or larger\n"
+              "      avoids it (in Terminal: newfs_msdos -F 32 -c 32 on the card's disk)." % (cl // 1024),
+              flush=True)
     if a.install:
         print(install(card, a.install))
     elif jobs:
@@ -366,7 +458,7 @@ def main():
         where = "%s/%s" % (card_name(show), stem) if show else stem
         part1 = os.path.join(folder if show else os.path.join(folder, stem), part_name(stem, 0, 2) + ".tvv")
         pdir = os.path.dirname(part1)
-        if not a.again and (read_header(dst) or read_header(part1)):
+        if not a.again and (read_header(dst) or parts_there(part1)):
             print("already there: %s" % where, flush=True)
             continue
         os.makedirs(folder, exist_ok=True)

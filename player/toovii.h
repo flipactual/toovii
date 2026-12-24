@@ -218,10 +218,14 @@ struct key_event { u8 init; u8 type; u16 event; u32 value; };
  * loader, through key_hook), which puts it here when CTX_SLOT points at a
  * queue with the right magic. The player's state starts with one.
  */
+/* Bluetooth is told to stay off no more often than this (see idle() in
+ * loader.c). */
+#define BT_OFF_MS 2000
 struct keyq {
 	u32 magic;
 	volatile u8 kh, kt;
 	u32 kq[16];     /* type << 16 | event << 8 | value */
+	u32 bt_ms;      /* the loader: when Bluetooth was last told to stay off */
 };
 
 #include "font.h"

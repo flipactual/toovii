@@ -89,17 +89,25 @@ Home: Videos, Music, Radio, Sleep sounds.
 
 Opening Radio does not switch it on: what plays goes on until you press
 "TURN RADIO ON", a station or the scan. With no station saved, "SCAN FOR
-STATIONS" is the first row.
+STATIONS" is the first row. A scan that you stop, or that finds nothing,
+leaves the radio as it was before it: off, if the scan switched it on.
+The knob still works during a scan and while it asks "REMOVE?".
 
 Music, a sleep sound or the radio plays on in the menus and while you look
 through the videos; it stops when a video starts. Videos, music, radio and
 sleep sounds each keep their own level until the speaker is switched off;
 the first time you start each of them it is never louder than level 4,
-whatever the knob was at. Every sound comes up from silence a level at a
-time.
+whatever the knob was at. Before you have started anything, the knob
+stops at level 4: it sets where the first thing starts. Every sound comes
+up from silence a level at a time.
 
 A video longer than about 70 minutes (2 GiB on the card) is put on the card
-in parts, "Name (Part 1)" and so on, which play one after the other.
+in parts, "Name (Part 1)" and so on, which play one after the other. (A
+very long name is cut so that the part's number still shows on the
+speaker.) If a conversion is stopped, nothing of that video is on the card;
+run it again. `toovii-add` says so when the card is formatted with small
+clusters (under 16 KB), which make the speaker slow to find its place in a
+long video.
 
 The sleep timer (off, 15, 30, 60, 90 minutes) shows its time left on the
 screens. In its last minute the screen says so and the sound fades; a key

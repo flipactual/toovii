@@ -67,7 +67,7 @@ static u32 idle_state[8];
 static const char *card;
 static int ejected;
 static unsigned long long now_us;
-static unsigned long long wdt_fed, wdt_gap;
+static unsigned long long wdt_fed, wdt_gap, seek_max;
 static void wdt_stock(void);
 static u8 screen[160 * 128 * 2];
 static unsigned long long dma_end;
@@ -329,6 +329,7 @@ void *fscan(const char *path, const char *args, u32 depth)
 	const char *m = map(path);
 	struct hscan *fs;
 	struct stat st;
+	wdt_stock();                /* the time before the scan is checked like any other */
 	now_us += 5000;
 	if (!strcmp(args, "-tTVV -sn -r"))
 		scan_types = "TVV";
@@ -394,8 +395,9 @@ void *fselect(void *p, int mode, int arg)
 		printf("BAD SELECT MODE\n");
 		exit(1);
 	}
+	wdt_stock();                /* fed as each entry is read: the time before it is checked, */
 	now_us += 2000;
-	wdt_fed = now_us;
+	wdt_fed = now_us;           /* and the time in it is not counted */
 	scan_busy(fs);
 	decoder_runs();
 	if (ejected || arg < 1 || arg > fs->count)
@@ -623,7 +625,19 @@ int h_fseek(void *f, int off, int orig)
 			return 137;
 		}
 	}
-	now_us += (to < cur ? to : to - cur) / 1024;   /* about 1 ms a megabyte */
+	{
+		/* The FAT's chain is walked a cluster at a time, from where the
+		 * file is for a seek forward and from its start for one back:
+		 * 128 clusters to a 512-byte sector of a FAT32 table, each sector
+		 * taken as one read of 2.5 ms. HOST_CLUSTER is the card's
+		 * cluster size in bytes (16 KB when not given: 2 MiB a sector). */
+		const char *e = getenv("HOST_CLUSTER");
+		unsigned long long cl = e ? strtoull(e, 0, 0) : 16384, walked = to < cur ? to : to - cur;
+		unsigned long long cost = (walked / cl + 127) / 128 * 2500;
+		if (cost > seek_max)
+			seek_max = cost;
+		now_us += cost;
+	}
 	fseek(f, to, SEEK_SET);
 	return 0;
 }
@@ -665,10 +679,11 @@ static u32 area_px;
  * it, in this program's time (which counts what the card costs here, not
  * what the processor does). The stock scan and file selection feed it
  * themselves, once for every directory entry they read (0x615af36); the
- * stock seek does not, and the time this program charges for a seek (1 ms a
- * megabyte walked, a guess on the slow side) is the longest gap there is:
- * 2.1 s to the end of a 2 GiB file. The chip's own limit is 16.4 s
- * (0x6021022, table 0x60b6198); 4 s is taken as too long. */
+ * stock seek does not, and what this program charges for a seek (h_fseek:
+ * 2.5 ms for each sector of the FAT walked) is the longest gap there is:
+ * 2.6 s to the end of a 2 GiB file on a card with 16 KB clusters, four times
+ * that with 4 KB ones. The chip's own limit is 16.4 s (0x6021022, table
+ * 0x60b6198); 4 s is taken as too long. */
 static void wdt_stock(void)
 {
 	if (now_us - wdt_fed > wdt_gap)
@@ -1391,6 +1406,12 @@ static void linein_handler(void)
 		linein_set = 0;
 		if (fm_linein) {
 			printf("linein level set by its handler t=%llu\n", now_us / 1000);
+			/* the chip is still muted, but the stage is not the
+			 * player's yet: it must not hold a level to be heard at */
+			if (volume) {
+				printf("BAD LINEIN LEVEL: the stock handler gave the stream's stage level %d, not 0\n", volume);
+				exit(1);
+			}
 			fm_set_level(volume, "the stock handler");
 		}
 	}
@@ -1456,11 +1477,26 @@ static void bt_arg(u8 en) { if (en) { printf("BAD BLUETOOTH CALL: switched on\n"
 void hci_connectable_control(u8 en) { bt_arg(en); }
 void hci_discoverable_control(u8 en) { bt_arg(en); }
 static int bt_calls;
-void ble_adv_enable(u8 en) { bt_arg(en); if (!bt_calls++) printf("bluetooth off t=%llu\n", now_us / 1000); }
+/* The three calls come together, this one last. The controller's queue is
+ * not this program's to fill: never in the first two seconds, never twice
+ * within two. */
+void ble_adv_enable(u8 en)
+{
+	static u32 last;
+	u32 t = timer_get_ms();         /* the clock the player and the loader count by */
+	bt_arg(en);
+	if (t < 2000 || (bt_calls && t - last < 2000)) {
+		printf("BAD BLUETOOTH TIMING: t=%u, the last at %u\n", t, last);
+		exit(1);
+	}
+	last = t;
+	bt_calls++;
+	printf("bluetooth off t=%u\n", t);
+}
 
 /* ---- script ---- */
 struct step { u32 t; char kind[8]; int a, b, c; char file[256]; };
-static struct step steps[256];
+static struct step steps[8192];
 static int nsteps, next_step;
 
 static void script_tick(void)
@@ -1486,8 +1522,8 @@ static void script_tick(void)
 			ejected = 0;
 			printf("insert t=%u %s\n", t, card);
 		} else if (!strcmp(s->kind, "end")) {
-			printf("end t=%u idle=%u stages=%d scans=%d mallocs=%d files=%d most=%d,%d wdt=%llu ms\n", t, idle_state[3], dvols, scans,
-			       n_alloc, n_files, most_alloc, most_files, wdt_gap / 1000);
+			printf("end t=%u idle=%u stages=%d scans=%d mallocs=%d files=%d most=%d,%d wdt=%llu ms seek=%llu ms\n", t, idle_state[3], dvols, scans,
+			       n_alloc, n_files, most_alloc, most_files, wdt_gap / 1000, seek_max / 1000);
 			exit(0);
 		}
 	}
@@ -1506,6 +1542,10 @@ int main(int argc, char **argv)
 	f = fopen(argv[2], "r");
 	while (f && fgets(line, sizeof line, f)) {
 		struct step *s = &steps[nsteps];
+		if (nsteps == (int)(sizeof steps / sizeof steps[0]) - 1) {
+			printf("BAD SCRIPT: too many steps\n");
+			exit(1);
+		}
 		char ek[64], ev[256];
 		if (sscanf(line, "env %63s %255[^\n]", ek, ev) == 2) {
 			setenv(ek, ev, 1);

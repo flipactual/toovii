@@ -102,12 +102,18 @@ static s32 idle(struct keyq *k, u32 bright, u32 ticks)
 	u32 msg[32];
 	s32 off = 0;
 	/* Bluetooth cannot be switched on in this firmware (mkplayer.py); it
-	 * is switched off all the same, on every screen of the loader. Safe
-	 * before its stack is up: the two HCI calls only post to its task
-	 * (0x61646b8), and the BLE one gives up at 0x61404b0. */
-	hci_discoverable_control(0);
-	hci_connectable_control(0);
-	ble_adv_enable(0);
+	 * is told to stay off all the same, but not in the first three
+	 * seconds and then once in two: each of the two HCI calls posts to the
+	 * controller's task (0x61646b8) and tries again for as long as that
+	 * queue is full, so they are not sent in a row. Before the stack is up
+	 * the post fails with another answer and is dropped; the BLE call
+	 * gives up at 0x61404b0. */
+	if ((s32)(timer_get_ms() - k->bt_ms) >= BT_OFF_MS) {
+		k->bt_ms = timer_get_ms();
+		hci_discoverable_control(0);
+		hci_connectable_control(0);
+		ble_adv_enable(0);
+	}
 	while (ticks--) {
 		wdt_clear();
 		while (os_taskq_accept(32, msg) == 13)
@@ -185,6 +191,7 @@ void loader_main(void *arg)
 	CTX_SLOT = &k;
 	power_on_pic_over();    /* let Divoom's main task finish booting */
 	t0 = timer_get_ms();
+	k.bt_ms = t0 + 3000 - BT_OFF_MS;    /* the first time: three seconds from now */
 	/*
 	 * After a crash the player is not started again by itself: a player
 	 * that cannot run would otherwise reset the speaker for ever. A press
