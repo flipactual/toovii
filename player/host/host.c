@@ -634,6 +634,8 @@ int h_fseek(void *f, int off, int orig)
 		const char *e = getenv("HOST_CLUSTER");
 		unsigned long long cl = e ? strtoull(e, 0, 0) : 16384, walked = to < cur ? to : to - cur;
 		unsigned long long cost = (walked / cl + 127) / 128 * 2500;
+		if (to < cur && cost >= 500000)     /* going back is a walk from the file's start */
+			printf("seek back from %ld to %ld: %llu ms\n", cur, to, cost / 1000);
 		if (cost > seek_max)
 			seek_max = cost;
 		now_us += cost;
@@ -863,7 +865,8 @@ static void end_stats(struct fdec *fd);
  *  - MP3 and the rest: 16 000 bytes a second; the length is the file's.
  *    Data that starts "BAD!" is something the decoder cannot make sense of:
  *    the start fails (event 7), as audio_dec_app_start does at 0x61997ee.
- *    HOST_MP3_DUMP names a file that gets every byte the decoder is given.
+ *    HOST_MP3_DUMP names a file that gets every byte the decoder is given
+ *    (HOST_VIDEO_DUMP: the same for a video's sound).
  *  - WAV: the 44-byte header is read and checked first; the rate is its
  *    byte rate, and every sample is measured (peak and RMS are logged when
  *    the stream stops; HOST_WAV_DUMP names a file that gets every byte).
@@ -963,6 +966,8 @@ int file_app_open(void *p)
 	}
 	if (t == 1 && !video && getenv("HOST_MP3_DUMP") && !mp3_dump)
 		mp3_dump = fopen(getenv("HOST_MP3_DUMP"), "wb");
+	if (t == 1 && video && getenv("HOST_VIDEO_DUMP") && !mp3_dump)   /* a video's sound, as the decoder gets it */
+		mp3_dump = fopen(getenv("HOST_VIDEO_DUMP"), "wb");
 	*(u32 *)(d + D_TOTAL) = fd->data / fd->rate;
 	if (getenv("HOST_START_FAILS") || bad) {   /* as 0x61997ee: no stream, event 7 */
 		printf("audio start fails t=%llu\n", now_us / 1000);

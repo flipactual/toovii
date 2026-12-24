@@ -16,20 +16,13 @@ Addresses are in stock v316086 (`app.bin`, address = file offset + 0x6000100).
 Power-on goes to the video shelf when the card has videos, as before, and to
 the home menu otherwise (no card needed for radio and sleep sounds).
 
-| Screen | Up / down | Left / right | Joystick press | Other button |
-| --- | --- | --- | --- | --- |
-| Video shelf | **up: home** | previous / next show | open / play | home |
-| Home | move | right: open | open | |
-| Music: albums, tracks | move | left: back, right: open | open / play | back |
-| Music: playing | previous / next track | back / forward about 9 s | pause | back to the list (music goes on) |
-| Sleep sounds | move | left: back | start / stop the sound; on the first row: timer off, 15, 30, 60, 90 min | back (sound goes on) |
-| Radio | move through the rows ("RADIO OFF" is the first) | down / up 0.1 MHz | on a station: tune to it; held: remove it (asks); on the other rows: off, save, scan | home (radio goes on) |
-
-The knob is the volume everywhere and its press is mute everywhere; it never
-chooses anything. A long press of the other button switches off everywhere.
-Home is "up from the shelf" or the other button; in every list, left or the
-other button goes one level back. On the radio left and right tune, so only
-the other button leaves, and the line at the bottom of the radio says so.
+The controls are the same on every screen since v27; the table under
+"Controls" in `player/README.md` is the one place they are written (the
+tables that were here, with "up: home" on the shelf and left / right as
+back / open in lists, are gone with those keys). The sections below still
+describe the v22–v26 screens where they say "RADIO OFF row", "TURN RADIO
+ON", "SAVE THIS STATION" or name a key; "UI round (v27)" at the end says
+what replaced them.
 
 One sound at a time: music, a sleep sound or the radio. It keeps playing in
 the menus and while the videos are looked through (the home menu marks its
@@ -655,6 +648,69 @@ comes up in the player, silent.
   checks on r4, r4b, r1, r10; sheet `n-round4.png`. Each of the player's
   fixes was taken out again in a copy and the script for it failed
   (items 3, 5, 6, 7, 8, 9, 10, 11, 12).
+
+## UI round (v27)
+
+Asked for by the owner before any device test: no position counts, icons
+for the controls, no black bars, a card icon, no "TOOVII" or hint labels,
+Up never Home, and one control scheme. Nothing here calls a stock function
+that v26 did not call; the changes are in what is drawn and in which key
+does what.
+
+- **Control scheme**: `player/README.md`, "Controls". Checked on every
+  screen by `player-test/walk.py` (scripts `x1-walk`, `x2-warn`): on each of
+  shelf, Home, episodes, video (playing, paused), albums, tracks, track,
+  CAN'T PLAY, radio list, station (on, off), REMOVE?, SAVE?, SCANNING, sleep
+  list, sleep sound (playing, stopped), screensaver and INSERT CARD the knob
+  turned down and up changes the level by one each and no screen, the knob
+  pressed twice mutes and unmutes, and Back gives exactly the screen one
+  level up (nothing at Home; on the screensaver it only wakes). Two changes
+  to `player.c` made the test fail as it should (the knob's press made a
+  joystick press: 92 faults; Back ignored in the radio's list: 30).
+- **Changed keys**: Up on the shelf, left / right in lists, "any key" on
+  notices and to stop a scan, and the knob's double / triple press as next /
+  previous are gone. A notice closes on Back (or after its 3 s); a scan stops
+  on Back, with no "STOPPED" notice; "REMOVE?" is yes on the joystick's
+  press and no on Back or after 10 s. In the timer's last minute the knob's
+  press now mutes as well as keeping the speaker on (before: only kept it
+  on), so "the knob's press is the mute" has no exception.
+- **Radio**: a list (saved stations, TUNE, SCAN) and a playing screen, like
+  music's tracks and track. "RADIO OFF", "TURN RADIO ON" and "SAVE THIS
+  STATION" rows are gone: press on the playing screen is off / on, and the
+  press held asks "SAVE?" (or "REMOVE?" on a saved one). Saving now asks
+  first, because a held press always does.
+- **Sleep sounds**: a list (the timer's row, the sounds) and a playing
+  screen; up / down there is the previous / next sound.
+- **Drawing**: icons are in `font.py` (`ICONS`, nine rows each, drawn as
+  characters 0x80.. by `text()`); `hint_strip()` and `panel()` in `toovii.h`
+  draw the strip and the message screens, so a change to the look is in one
+  place. The loader takes only the first three icons (card, joystick press,
+  power) to stay inside its flash regions.
+- **Loader screens** changed (icon, no "TOOVII", no "GOODBYE": the power
+  icon), so the flash image is new: `toovii-v27-flash.bin`. "Try again"
+  on the STOPPED screen is the joystick's press only (it was any click).
+- **No black bars**: `toovii-add` fills the screen by default (scale to
+  cover, cut the overhang equally from both sides); `--fit` is the old
+  behaviour. It also takes a `.tvv` with bars as its source and re-cuts it.
+- **Found on the way, with a real 1.5 GiB episode in the test program**
+  (making the previews): two skips waiting in the line went 4.2 s without
+  the watchdog fed (the test program's limit is 4 s; the chip's is 16.4 s),
+  in v26 too. Two causes, both removed. `audio_start` now feeds the watchdog
+  before its seek to the sound. And the test program's decoder reads the
+  first 44 bytes of the sound and goes back to its start, which on FAT is a
+  walk through the file from its beginning, as long as the seek to the
+  sound itself (2 s for that episode), with the picture already running:
+  the player now keeps the first 256 bytes of the sound when it finds it
+  (`ahdl.cache`, which the PCM sleep sounds already had) and gives them from
+  memory, so going back there costs nothing. Whether the stock MP3 decoder
+  does go back is not proven from the disassembly; if it does not, the
+  kept bytes change nothing. Tests: `b4-two-skips` (no "seek back" in the
+  log; v26's player has two), `b5-video-sound` (the decoder is given the
+  file's sound byte for byte from start to end; a wrong byte in the kept
+  part fails it), and "no seek back" on `b2-2gib` and `b3-long-parts`.
+- **Not proven without the speaker**: how readable the 9-pixel icons are on
+  the real panel. Everything else here is drawing and key handling, which
+  the host program runs as the speaker does.
 
 ## Offline evidence
 

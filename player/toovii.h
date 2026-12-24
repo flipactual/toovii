@@ -229,6 +229,7 @@ struct keyq {
 };
 
 #include "font.h"
+#include "icons.h"
 
 static void fill(u8 *fb, s32 x, s32 y, s32 w, s32 h, u16 col)
 {
@@ -247,14 +248,29 @@ static void fill(u8 *fb, s32 x, s32 y, s32 w, s32 h, u16 col)
 /*
  * Draws text in the 5x7 font, 6 px per character at scale 1; at most n
  * characters when n is not 0. The font has capitals only: small letters are
- * drawn as capitals, and what it lacks as a space.
+ * drawn as capitals, and what it lacks as a space. The bytes from 0x80 are
+ * the icons (icons.h): nine rows high, a row above the letters and one
+ * below, as wide as each is, and one character each for n.
  */
+static s32 glyph_w(u8 ch) { return ch >= 0x80 && ch < 0x80 + N_ICONS ? icons[ch - 0x80][0] + 2 : 6; }
+
 static s32 text(u8 *fb, s32 x, s32 y, const char *s, u16 col, s32 sc, s32 n)
 {
 	while (*s) {
 		u8 ch = (u8)*s++;
 		const u8 *g;
 		s32 cx, cy;
+		if (ch >= 0x80 && ch < 0x80 + N_ICONS) {
+			const unsigned short *ic = icons[ch - 0x80];
+			for (cy = 0; cy < 9; cy++)
+				for (cx = 0; cx < ic[0]; cx++)
+					if (ic[1 + cy] & (1 << cx))
+						fill(fb, x + cx * sc, y + (cy - 1) * sc, sc, sc, col);
+			x += (ic[0] + 2) * sc;
+			if (n && !--n)
+				break;
+			continue;
+		}
 		if (ch >= 'a' && ch <= 'z')
 			ch -= 32;
 		if (ch >= 4 && ch < 32)
@@ -281,7 +297,13 @@ static u32 slen(const char *s)
 	return n;
 }
 
-static s32 text_w(const char *s, s32 sc) { return (s32)slen(s) * 6 * sc - sc; }
+static s32 text_w(const char *s, s32 sc)
+{
+	s32 w = 0;
+	while (*s)
+		w += glyph_w((u8)*s++);
+	return w * sc - sc;
+}
 
 /* A name on one line of at most n characters: one that is longer ends in "...". */
 static s32 text_cut(u8 *fb, s32 x, s32 y, const char *s, u16 col, s32 sc, s32 n)
@@ -295,4 +317,42 @@ static s32 text_cut(u8 *fb, s32 x, s32 y, const char *s, u16 col, s32 sc, s32 n)
 static void center(u8 *fb, s32 y, const char *s, u16 col, s32 sc)
 {
 	text(fb, (W - text_w(s, sc)) / 2, y, s, col, sc, 0);
+}
+
+/*
+ * The one place for what the controls do on a screen: the last 12 rows,
+ * icons from icons.h (a control, then what it does), only for what is not
+ * plain from the screen itself. The scheme is the table in README.md.
+ */
+#define HINT_H 12
+static void hint_strip(u8 *fb, const char *hint)
+{
+	fill(fb, 0, H - HINT_H, W, HINT_H, C_BLACK);
+	s32 x = 4;
+	fill(fb, 0, H - HINT_H, W, 1, C_DIM);
+	/* the controls white, what they do grey */
+	for (; *hint; hint++) {
+		u8 ch = (u8)*hint;
+		x = text(fb, x, H - 9, hint, ch > 0x80 && ch < ICON_CONTROLS && ch != 0x82 ? C_WHITE : C_GREY, 1, 1);
+	}
+}
+
+/* A whole-screen message: an icon (large) or none, a word or two, up to two
+ * lines, and the controls. */
+static void panel(u8 *fb, const char *icon, const char *big, const char *l1, const char *l2, const char *hint)
+{
+	s32 y = 40;
+	fill(fb, 0, 0, W, H, C_BLACK);
+	if (icon) {
+		center(fb, big ? 14 : 50, icon, C_WHITE, 3);
+		y = 50;
+	}
+	if (big)
+		center(fb, y, big, C_WHITE, 2);
+	if (l1)
+		center(fb, y + 30, l1, C_GREY, 1);
+	if (l2)
+		center(fb, y + 42, l2, C_GREY, 1);
+	if (hint)
+		hint_strip(fb, hint);
 }

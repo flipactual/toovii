@@ -15,6 +15,7 @@
  * start-up sets where code may run in RAM; the patch widens that to take in
  * the player).
  */
+#define LOADER      /* icons.h: only the few icons these screens have */
 #include "toovii.h"
 
 /* Called from the stock key scanner for every key event, through the
@@ -80,23 +81,18 @@ void host_lim_open(void);
 #define lim_open host_lim_open
 #endif
 
-static void say(const char *big, const char *l1, const char *l2)
+static void say(const char *icon, const char *big, const char *l1, const char *hint)
 {
 	u8 *fb = SCREEN_BUF;
 	imd_wait();
-	fill(fb, 0, 0, W, H, C_BLACK);
-	center(fb, 40, big, C_WHITE, 2);
-	if (l1)
-		center(fb, 72, l1, C_GREY, 1);
-	if (l2)
-		center(fb, 84, l2, C_GREY, 1);
+	panel(fb, icon, big, l1, 0, hint);
 	imd_area(0, W - 1, 0, H - 1);
 	imd_draw(fb);
 }
 
 /* What the screen task must keep doing while it waits: see housekeeping in
- * player.c. Returns 1 when a button was held to switch off, 2 when a key was
- * pressed. */
+ * player.c. Returns 1 when a button was held to switch off, 2 when the
+ * joystick was pressed. */
 static s32 idle(struct keyq *k, u32 bright, u32 ticks)
 {
 	u32 msg[32];
@@ -132,8 +128,8 @@ static s32 idle(struct keyq *k, u32 bright, u32 ticks)
 			/* the power button held; the knob's press held is not it */
 			if (q >> 16 == K_IO && ((q >> 8) & 0xff) == E_LONG && (q & 0xff) == 1)
 				off = 1;
-			else if (!off && ((q >> 8) & 0xff) == E_CLICK)
-				off = 2;
+			else if (!off && q >> 16 == K_AD && ((q >> 8) & 0xff) == E_CLICK && (q & 0xff) == 4)
+				off = 2;                /* the joystick's press */
 		}
 		os_time_dly(1);
 	}
@@ -203,8 +199,8 @@ void loader_main(void *arg)
 		r = load(&h);
 		if (r > 0 && held) {
 			/* which kind of reset it was, for whoever is asked about it */
-			say("STOPPED", held == 8 ? "THE PLAYER CRASHED (W)." : held == 20 ? "THE PLAYER CRASHED (E)." :
-			    "THE PLAYER CRASHED (A).", "PRESS TO TRY AGAIN");
+			say(0, "STOPPED", held == 8 ? "THE PLAYER CRASHED (W)" : held == 20 ? "THE PLAYER CRASHED (E)" :
+			    "THE PLAYER CRASHED (A)", I_JPRESS);
 			/* a key within two minutes, or off: the battery is not
 			 * spent on this screen */
 			for (i = 0, r = 0; i < 600 && !r; i++) {
@@ -227,7 +223,7 @@ void loader_main(void *arg)
 			run(arg);       /* does not come back */
 		}
 		if (r < 0) {
-			say("BAD FILE", "TOOVII.BIN ON THE CARD", "IS DAMAGED. COPY IT AGAIN");
+			say(I_SD, "BAD FILE", "COPY TOOVII.BIN AGAIN", 0);
 			shown = -1;
 			/* until that card is taken out */
 			do {
@@ -242,14 +238,14 @@ void loader_main(void *arg)
 		}
 		/* the card can take a moment to mount after power-on */
 		if (shown != 1 && (shown || timer_get_ms() - t0 > 2500)) {
-			say("INSERT CARD", "NO TOOVII.BIN FOUND", "PUT IT ON THE CARD");
+			say(I_SD, "INSERT CARD", "WITH TOOVII.BIN ON IT", 0);
 			shown = 1;
 		}
 		if (idle(&k, bl, 50) == 1 && timer_get_ms() - t0 > 5000)
 			goto off;
 	}
 off:
-	say("GOODBYE", 0, 0);
+	say(I_POWER, 0, 0, 0);
 	imd_wait();
 	divoom_power_off();     /* Divoom's own power-off, as its menu does */
 	idle(&k, bl, 500);

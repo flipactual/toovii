@@ -40,18 +40,15 @@ AD `+9876`, rotary `+10524`. AD value to message: 0→1, 1→95 (decrement),
 2→2, 3→96 (increment), 4→21 (confirm), 5→24, 6→97, 7→107. Rotary value 0 is
 volume up.
 
-Player mapping (`key_action` in `player.c`):
-
-| Control | Library | Playing |
-| --- | --- | --- |
-| Knob turn (rotary) | volume (up: a level every 40 ms at most) | volume |
-| Knob press (IO 0 click, or held: IO 0 long) | mute / unmute (a turn also unmutes) | mute / unmute |
-| Knob double / triple press | next / previous | next / previous video |
-| Power button held (IO 1 long) | power off (ignored in the first 5 s) | power off |
-| Power button click (IO 1, AD 5–7) | back; on the shelf: home | back to the list |
-| Joystick up / down (AD 0 / 2) | move; up on the shelf: home | previous / next episode, once however long it is held; down on the last one does nothing |
-| Joystick left / right (AD 1 / 3) | previous / next show; back / play in a show | back / forward 10 s, repeating while held (with under 12 s left, forward goes half of what is left) |
-| Joystick press (AD 4) | open / play | pause / resume |
+Player mapping (`key_action` in `player.c`): since v27 there is one control
+scheme for every screen, and it is written in one place, the table under
+"Controls" in `player/README.md`. In the scanner's terms: knob turn = rotary
+(up: a level every 40 ms at most); knob press = IO 0 click or long; Back =
+IO 1 click or AD 5–7; power off = IO 1 long (ignored in the first 5 s);
+joystick up / left / down / right / press = AD 0 / 1 / 2 / 3 / 4; the
+joystick's press held = AD 4 long. Up no longer leads Home from the shelf
+(v27): Back is the only way back. On a video, down on the last episode does
+nothing, and with under 12 s left forward goes half of what is left.
 
 Two or three quick pushes of a direction come from the scanner as one event
 and are that many steps (on a playing screen: left and right only). A press

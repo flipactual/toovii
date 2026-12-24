@@ -64,7 +64,7 @@ NAME_MAX, LIST_CHARS, LIST_LINES = 127, 25, 5
 # is and of how many (0, 0: a whole video; the player does not read them),
 # 3 reserved, title
 HEADER = struct.Struct("<IHHIIIIIIIIIIHH12x64s")
-EXT = {".mp4", ".m4v", ".mov", ".mkv", ".avi", ".webm", ".mpg", ".mpeg", ".ts", ".wmv", ".flv", ".3gp"}
+EXT = {".tvv", ".mp4", ".m4v", ".mov", ".mkv", ".avi", ".webm", ".mpg", ".mpeg", ".ts", ".wmv", ".flv", ".3gp"}
 QUIET = "loudnorm=I=-24:TP=-3:LRA=11"
 HERE = os.path.dirname(os.path.realpath(__file__))
 PLAYER = os.path.join(HERE, "..", "player", "out", "TOOVII.BIN")
@@ -303,19 +303,90 @@ def cluster_of(card):
     return None
 
 
-def convert(src, folder, stem, fps, quiet, loose=False):
+def picture_vf(fit):
+    """The filter that makes a picture the screen's size: filling it, with
+    what does not fit cut off at the sides (or top and bottom) in equal parts;
+    or, with --fit, whole, with black bars."""
+    if fit:
+        return ("scale=%d:%d:force_original_aspect_ratio=decrease:flags=lanczos,"
+                "pad=%d:%d:(ow-iw)/2:(oh-ih)/2:black" % (W, H, W, H))
+    return ("scale=%d:%d:force_original_aspect_ratio=increase:flags=lanczos,"
+            "crop=%d:%d" % (W, H, W, H))
+
+
+def bars_of(src, hd):
+    """The picture inside the black bars of a .tvv made the old way:
+    (x, y, w, h). Looks at frames from all through the video."""
+    nframes, frame_off = hd[4], hd[5]
+    lit_rows, lit_cols = [0] * H, [0] * W
+    with open(src, "rb") as f:
+        for k in range(1, 24):
+            f.seek(frame_off + nframes * k // 24 * FRAME)
+            fr = f.read(FRAME)
+            if len(fr) < FRAME:
+                break
+            for y in range(H):
+                row = fr[y * W * 2:(y + 1) * W * 2]
+                for x in range(0, W):
+                    v = row[2 * x] << 8 | row[2 * x + 1]
+                    # brighter than nearly black in any of red, green, blue
+                    if (v >> 11) > 2 or (v >> 5 & 63) > 5 or (v & 31) > 2:
+                        lit_rows[y] += 1
+                        lit_cols[x] += 1
+    ys = [y for y in range(H) if lit_rows[y] > 20]
+    xs = [x for x in range(W) if lit_cols[x] > 20]
+    if not ys or not xs:
+        return 0, 0, W, H
+    return xs[0], ys[0], xs[-1] - xs[0] + 1, ys[-1] - ys[0] + 1
+
+
+def from_tvv(src, raw, fit):
+    """A video that is already a .tvv, made again to fill the screen: its
+    picture without the bars, enlarged. Softer than converting the video it
+    was made from, which is the better way when that is still there.
+    Returns (fps, its sound)."""
+    hd = read_header(src)
+    if not hd:
+        die("not a video of the player's: " + src)
+    x, y, w, h = bars_of(src, hd)
+    fps = "%d/1000" % hd[3]
+    p = subprocess.Popen(["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pixel_format", "rgb565be",
+                          "-video_size", "%dx%d" % (W, H), "-framerate", fps, "-i", "-",
+                          "-vf", "crop=%d:%d:%d:%d,%s,format=rgb565be" % (w, h, x, y, picture_vf(fit)),
+                          "-f", "rawvideo", "-pix_fmt", "rgb565be", raw], stdin=subprocess.PIPE)
+    with open(src, "rb") as f:
+        f.seek(hd[5])
+        left = hd[4] * FRAME
+        while left:
+            buf = f.read(min(left, 1 << 20))
+            if not buf:
+                break
+            p.stdin.write(buf)
+            left -= len(buf)
+        p.stdin.close()
+        if p.wait():
+            die("ffmpeg could not read " + src)
+        f.seek(hd[7])
+        sound = f.read(hd[8]) if hd[7] else b""
+    return hd[3] / 1000.0, sound
+
+
+def convert(src, folder, stem, fps, quiet, loose=False, fit=False):
     """Writes <stem>.tvv, or "<stem> (Part 1).tvv" and so on for a video too
     long for one file. Returns [(name, frames, ms, bytes of sound)]."""
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory(dir=os.environ.get("TOOVII_TMP")) as tmp:
         raw = os.path.join(tmp, "v.raw")
         mp3 = os.path.join(tmp, "a.mp3")
-        vf = ("scale=%d:%d:force_original_aspect_ratio=decrease:flags=lanczos,"
-              "pad=%d:%d:(ow-iw)/2:(oh-ih)/2:black,fps=%s,format=rgb565be" % (W, H, W, H, fps))
-        run(["ffmpeg", "-v", "error", "-y", "-i", src, "-map", "0:v:0", "-vf", vf,
-             "-f", "rawvideo", "-pix_fmt", "rgb565be", raw])
-        has_audio = b"audio" in run(["ffprobe", "-v", "error", "-select_streams", "a",
-                                     "-show_entries", "stream=codec_type", "-of", "csv=p=0", src])
         audio = b""
+        has_audio = False
+        if src.lower().endswith(".tvv"):
+            fps, audio = from_tvv(src, raw, fit)
+        else:
+            vf = "%s,fps=%s,format=rgb565be" % (picture_vf(fit), fps)
+            run(["ffmpeg", "-v", "error", "-y", "-i", src, "-map", "0:v:0", "-vf", vf,
+                 "-f", "rawvideo", "-pix_fmt", "rgb565be", raw])
+            has_audio = b"audio" in run(["ffprobe", "-v", "error", "-select_streams", "a",
+                                         "-show_entries", "stream=codec_type", "-of", "csv=p=0", src])
         if has_audio:
             # quiet, even sound: the speaker is close to you and small
             run(["ffmpeg", "-v", "error", "-y", "-i", src, "-map", "0:a:0", "-vn"] +
@@ -423,6 +494,8 @@ def main():
     ap.add_argument("--show", help="the show these go in (default: the folder's name, or the file's \"Show - S01E02\")")
     ap.add_argument("--fps", default="12", help="frames per second on the speaker (default 12)")
     ap.add_argument("--loud", action="store_true", help="keep the sound as loud as the source")
+    ap.add_argument("--fit", action="store_true",
+                    help="show the whole picture, with black bars (default: fill the screen, cutting off what does not fit)")
     ap.add_argument("--again", action="store_true", help="convert videos that are already on the card")
     ap.add_argument("--list", action="store_true", help="show what is on the card")
     ap.add_argument("--install", nargs="?", const=PLAYER, metavar="TOOVII.BIN",
@@ -463,7 +536,7 @@ def main():
             continue
         os.makedirs(folder, exist_ok=True)
         print("converting %s ..." % src, flush=True)
-        made = convert(src, folder, stem, a.fps, not a.loud, loose=not show)
+        made = convert(src, folder, stem, a.fps, not a.loud, loose=not show, fit=a.fit)
         if len(made) > 1:
             print("too long for one file on the speaker (2 GiB): in %d parts" % len(made), flush=True)
             if os.path.exists(dst):

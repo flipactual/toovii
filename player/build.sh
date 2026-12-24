@@ -10,10 +10,11 @@ CC="/opt/jieli/common/bin/clang -target pi32v2 -mcpu=r3"
 CFLAGS="-Oz -mllvm -pi32v2-large-program=true -ffreestanding -fno-builtin -fno-common -ffunction-sections -fdata-sections -Wall -Wno-unused-function"
 BIN=/opt/jieli/pi32v2/bin
 OUT=${OUT:-out}
-VERSION=${VERSION:-26}
+VERSION=${VERSION:-27}
 mkdir -p "$OUT"
 python3 font.py "$OUT/font.h"
 cp "$OUT/font.h" font.h
+cp "$OUT/icons.h" icons.h
 
 # the loader, in flash
 $CC $CFLAGS -c loader.c -o "$OUT/loader.o"

@@ -31,8 +31,8 @@ order. The speaker shows the names as they are, in capitals; in the list a
 leading "Show - " is left off. Rename, move or delete things in Finder and
 the speaker follows.
 
-Without `TOOVII.BIN` the speaker says "INSERT CARD / NO TOOVII.BIN FOUND"
-and waits.
+Without `TOOVII.BIN` the speaker shows the card's icon and "INSERT CARD /
+WITH TOOVII.BIN ON IT" and waits.
 
 Music is copied in Finder: MP3 for certain; WMA, WAV and AAC should play;
 FLAC, APE, M4A, AMR and DTS are tried (findings/07). Files loose in `MUSIC`
@@ -46,52 +46,99 @@ tools/toovii-add ~/Movies/"Time Team" ~/Movies/"Some Show"
 ```
 
 Put the card in the Mac first. Each folder is a show; its videos (and those
-in season folders inside it) are converted to 160x128 at 12 fps with quiet,
+in season folders inside it) are converted to 160x128 at 12 fps (the picture
+fills the screen: it is scaled until it covers it and the overhang is cut
+off equally from both sides, so there are no black bars; `--fit` keeps the
+whole picture, with bars, as before v27) with quiet,
 evened-out 128 kbit/s sound and written as `VIDEOS/<your folder's
 name>/<your file's name>.tvv`. Videos already on the card are skipped.
 A video by itself goes in the show its name gives ("Show - S01E02 ...") or
 `--show`, else loose in `VIDEOS`. `--list` shows the card, `--install` puts
 `player/out/TOOVII.BIN` on it (adding videos does that too when the card
 has none or an older one), `--card` picks the card when more than one is in.
+A `.tvv` made with bars can be given as the source: its bars are found and
+cut off and the picture enlarged to fill, the sound kept as it is. That is
+softer than converting the original again (the picture was already small),
+so use the original when you have it.
 
 ## Controls
 
-The knob is always the volume and its press is always mute (held, too). The
-joystick's press chooses. Holding the power button (the other button)
-switches off; nothing else does.
+This table is the one place the control scheme is written down
+(findings/06 and 07 point here; `player-test/walk.py` checks it on every
+screen). It has no exceptions.
 
-| Control | Shelf and lists of videos | Video playing |
-| --- | --- | --- |
-| Turn the knob | volume | volume |
-| Press the knob | mute | mute |
-| Double / triple press the knob | next / previous | next / previous video |
-| Joystick up / down | move (up on the shelf: home) | previous / next video |
-| Joystick left / right | previous / next show; in a list: back / play | back / forward 10 s |
-| Joystick press | open / play | pause / resume |
-| Power button | back (on the shelf: home) | back to the list |
-| Power button, held | power off | power off |
+| Control | What it does, on every screen |
+| --- | --- |
+| Knob, turned | Volume. Also on notices, during a scan, on "REMOVE?" and on the screensaver (where it wakes the screen too). |
+| Knob, pressed | Mute / unmute (a turn also unmutes). Held, the same. |
+| Back (the other button), short | Back one level. At Home: nothing. Closes a notice, answers no to a question, stops a scan. It is the only way back. |
+| Back, held | Power off. |
+| Joystick on a browse screen (Home, the shelf, lists) | Moves the selection the way the screen is laid out: up / down in a list, left / right on the shelf. The other two directions do nothing. Press opens or plays. |
+| Joystick on a playing screen | Left / right: seek. Up / down: previous / next item. Press: play / pause. |
+| Joystick press, held | The item's second action, and it always asks first (press: yes, Back: no). |
+| Any key on the screensaver | Wakes the screen. The knob also does what the knob does; no other key does anything else. |
+| Any key but a turn of the knob in the sleep timer's last minute | Keeps the speaker on (and does nothing else; the knob's press also mutes). |
 
-Holding up or down while a video or a track plays is one step, not several;
-holding left or right goes on skipping.
+What "seek", "item" and "play / pause" are on each playing screen:
 
-The bar at the bottom shows play/pause, time and volume; it appears for a
-moment after any control and stays while paused.
-
-Home: Videos, Music, Radio, Sleep sounds.
-
-| Control | Home and lists | Music playing | Sleep sounds | Radio |
+| Playing screen | Left / right | Up / down | Press | Press, held |
 | --- | --- | --- | --- | --- |
-| Joystick up / down | move | previous / next track | move | move |
-| Joystick left / right | back / open | back / forward about 9 s | left: back; right: the same as press | radio on: tune 0.1 MHz; off: back / the same as press |
-| Joystick press | open | pause / resume | start / stop; first row: timer | first row: radio on / off; station: tune to it (switching on if needed); save; scan |
-| Joystick press, held | | | | on a station, radio on: remove it (asks first) |
-| Power button | back | back (music goes on) | back (sound goes on) | home (the radio stays as it is) |
+| Video | back / forward 10 s, repeating while held | previous / next episode | pause / resume | |
+| Music track | back / forward about 9 s, repeating while held | previous / next track | pause / resume | |
+| Radio | tune down / up 0.1 MHz | previous / next saved station (the next lower / higher one) | radio off / on | saved station: "REMOVE?"; any other: "SAVE?" |
+| Sleep sound | nothing | previous / next sound (it starts) | stop / start | |
 
-Opening Radio does not switch it on: what plays goes on until you press
-"TURN RADIO ON", a station or the scan. With no station saved, "SCAN FOR
-STATIONS" is the first row. A scan that you stop, or that finds nothing,
-leaves the radio as it was before it: off, if the scan switched it on.
-The knob still works during a scan and while it asks "REMOVE?".
+The screens, and where Back leads:
+
+```
+Home ─ Videos ─ shelf ─ (a show's) episodes ─ video
+     ─ Music ─ albums ─ tracks ─ track
+     ─ Radio ─ list (stations, TUNE, SCAN) ─ station
+     ─ Sleep sounds ─ list (timer, sounds) ─ sound
+```
+
+The speaker starts on the shelf when the card has videos; Back from there
+is Home. Up and down on the shelf do nothing. A loose video opens straight
+from the shelf. Choosing Music, Radio or Sleep sounds at Home while that is
+what plays opens its playing screen; Back from it is its list.
+
+Holding up or down on a playing screen is one step, not several. Pressing
+the knob twice quickly is a mute and an unmute (nothing); three times is
+one press.
+
+### What the screens show
+
+No titles, no position counts ("3/12"), no words that only label a control.
+A strip along the bottom, in the same place on every screen that has one,
+shows the controls that are not obvious there, as icons: the control in
+white, what it does in grey. Browse screens have no strip (move and press
+are obvious). The icons (`font.py` holds them, one list; `v27/previews/22-icon-legend.png`
+shows them all):
+
+- joystick: a cross with the pushed arm filled (up, down, left, right, up/down,
+  left/right), or its centre filled (press); three dashes after it: held
+- knob: a ring; turned: with an arrow head; pressed: with a dot
+- Back: a solid bar; power: the usual ring and stroke
+- what they do: play, pause, stop, previous, next, back, forward, tune,
+  save (+), remove (x), a saved station (flag), sleep timer (moon), volume, mute
+- the microSD card, wherever a message is about the card
+
+Words are kept only where an icon cannot say it: YES / NO on a question,
+"OFF IN n S" and "STAY ON" in the timer's last minute, the names of things
+(videos, albums, sounds, the Home rows, the radio list's TUNE and SCAN),
+"n EPISODES", and what went wrong (INSERT CARD, BAD FILE, CAN'T PLAY, NO
+RADIO, STOPPED and their one or two lines of what to do).
+
+The volume shows as an icon and the level for a moment after the knob
+moves; mute as its icon for as long as it lasts. The bar of a video or a
+track shows play/pause and the time; it appears for a moment after any
+control and stays while paused, with the strip under it.
+
+The radio's list is its saved stations, then TUNE (the radio at the
+frequency it was last on, to tune by hand) and SCAN. Opening the list does
+not switch the radio on: what plays goes on until a row is pressed. A scan
+that Back stops, or that finds nothing, leaves the stations and the radio
+as they were before it.
 
 Music, a sleep sound or the radio plays on in the menus and while you look
 through the videos; it stops when a video starts. Videos, music, radio and
@@ -118,8 +165,8 @@ After two minutes without a key, outside a video, the screen dims and shows
 the time; the knob still works there, any other key only wakes the screen.
 
 If the screen says STOPPED / THE PLAYER CRASHED, the speaker restarted
-because of a fault and is waiting: press a key to try again, or hold the
-other button to switch off (it also switches off by itself after two
+because of a fault and is waiting: press the joystick to try again, or hold
+Back to switch off (it also switches off by itself after two
 minutes). This can also show once, right after the loader was flashed.
 
 ## Building and flashing
@@ -156,6 +203,9 @@ cc -DHOST -O1 -Wall -Wno-unused-function -o /tmp/toovii-host \
 The card folder needs the real `TOOVII.BIN` (the loader checks it) and a
 `VIDEOS` folder. `env NAME value` lines in a script set up the rest: `HOST_SD0`
 (a folder for the speaker's own storage), `HOST_FM` (stations), `HOST_NO_FM`,
-`HOST_RTC`, `HOST_READ_ONLY`, `HOST_WAV_DUMP`, `HOST_MP3_DUMP`, `HOST_W_KEEPS`,
+`HOST_RTC`, `HOST_READ_ONLY`, `HOST_WAV_DUMP`, `HOST_MP3_DUMP`, `HOST_VIDEO_DUMP`, `HOST_W_KEEPS`,
 `HOST_ONE_SCAN`, `HOST_ONE_DHEAP`, `HOST_LINEIN_FAILS`, `HOST_RESET`. The script lists keys, screenshots, card out/in and the end
-time; see `player/host/host.c`.
+time; see `player/host/host.c`. The log names each screen as it comes
+(`screen shelf`, `screen REMOVE?`) and each thing the knob does (`knob
+mute=0 level=3`); `player-test/walk.py` uses those to check the control
+scheme on every screen.
