@@ -712,6 +712,39 @@ does what.
   the real panel. Everything else here is drawing and key handling, which
   the host program runs as the speaker does.
 
+## Hints, v28
+
+The owner could not read v27's icon-only strip ("I have no idea how to read
+your control icons so no one else will either"). v28 replaces it:
+
+- The controls, from photos of the speaker and the ixbt.com review: three
+  in a row under the screen, the knob at the left (small, ridged), the Back
+  button in the middle (small, plain), the joystick at the right (large,
+  in a collar).
+- A hint is a picture of the control and a word (SEEK, TRACK, EPISODE,
+  STATION, TUNE, CHANGE SOUND, BACK, STOP, YES, NO, PRESS: PLAY, HOLD:
+  REMOVE ...). One to three lines of 16 px at the bottom; Back at the left
+  of the last line, the joystick's press at its right.
+- The 28 small icons of v27 are 12: the joystick (plain, left/right,
+  up/down), Back, card, power, play, pause, stop, moon, volume, mute. The
+  flag for a saved station, the square for "radio off" and the large play /
+  stop marks on a sleep sound are words now.
+- "POWER OFF IN n S" (it said "OFF IN"); a space between the speaker and
+  the level.
+- Read cold by fresh readers with the screenshots and one sentence, four
+  rounds, two readers each. Round 1 (a ball-on-a-stick joystick, no word
+  for press): hints read, but the stick "looks like a pawn" and a bare
+  stick did not say press. Round 2 (ring, arrows beside it, PRESS: and
+  HOLD:): all read; up/down arrows beside the ring were weak. Round 3
+  (arrows above and below; a different, four-pointed mark for press): all
+  read; the press mark "looks like move four ways". Round 4, the final
+  set (one ring for all three): every hint read correctly by both. Still
+  open in every round: nothing in the ring says joystick rather than knob
+  (readers put it at 50–70 % from the picture, and got it right), the knob
+  has no hint, and browse screens have none.
+- The loader's STOPPED screen says "PRESS: TRY AGAIN", so the flash image
+  is new again (v28).
+
 ## Offline evidence
 
 `player-test/run-all.sh` (all pass), sheets of screens in

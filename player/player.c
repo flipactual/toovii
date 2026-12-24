@@ -278,13 +278,19 @@ static const char *host_where;
  * screens, the table in README.md; only what a screen does not show by
  * itself is put there. A control, then what it does.
  */
-#define HINT_GAP "  "
-#define HINT_SEEK I_JLR I_REW I_FWD
-#define HINT_ITEMS I_JUD I_PREV I_NEXT
-#define HINT_PLAYING HINT_SEEK HINT_GAP HINT_ITEMS HINT_GAP I_JPRESS I_PAUSE
-#define HINT_PAUSED HINT_SEEK HINT_GAP HINT_ITEMS HINT_GAP I_JPRESS I_PLAY
-#define HINT_CLOSE I_BACK
-#define HINT_ASK I_JPRESS " YES" HINT_GAP I_BACK " NO"
+/* What the controls do, for hint_strip (toovii.h): the joystick, the way to
+ * push it (none: press it), a word; Back at the left of the last line. */
+#define H_LR I_LR
+#define H_UD I_UD
+#define H_BACK I_BACK " BACK"
+#define H_PRESS(what) "\t" I_JOY " PRESS: " what
+#define HINT_VIDEO(press) H_LR " SEEK\t" H_UD " EPISODE\n" H_BACK H_PRESS(press)
+#define HINT_TRACK(press) H_LR " SEEK\t" H_UD " TRACK\n" H_BACK H_PRESS(press)
+#define HINT_SOUND(press) H_UD " CHANGE SOUND\n" H_BACK H_PRESS(press)
+#define HINT_RADIO(hold) H_LR " TUNE\t" H_UD " STATION\n" H_PRESS("RADIO OFF") "\n" H_BACK "\t" I_JOY " HOLD: " hold
+#define HINT_RADIO_OFF H_BACK H_PRESS("ON")
+#define HINT_CLOSE H_BACK
+#define HINT_ASK I_BACK " NO" H_PRESS("YES")
 
 static void lcd_wait(struct ctx *c)
 {
@@ -337,11 +343,11 @@ static void show(struct ctx *c)
 		char t[28], *e;
 		fill(c->fb, 0, 0, W, 30, C_BLACK);  /* a list's title and first row, whole */
 		fill(c->fb, 0, 29, W, 1, C_MARK);
-		e = scat(t, I_MOON " OFF IN ");
+		e = scat(t, I_MOON " POWER OFF IN ");
 		e = num(e, (u32)w, 1);
 		scat(e, " S");
 		center(c->fb, 5, t, C_WHITE, 1);
-		center(c->fb, 17, I_JPRESS " STAY ON", C_MARK, 1);
+		center(c->fb, 17, I_JOY " PRESS: STAY ON", C_MARK, 1);
 	}
 	c->warn = (s16)w;
 	lcd_send(c->fb);
@@ -1493,7 +1499,7 @@ static s32 corner(struct ctx *c, u8 *fb, s32 y)
 	if (c->mute) {
 		scat(t, I_MUTE);
 	} else if ((s32)(c->vol_until - now()) > 0) {
-		e = scat(t, I_VOL);
+		e = scat(t, I_VOL " ");
 		num(e, c->vol, 1);
 	} else {
 		return 0;
@@ -1685,7 +1691,7 @@ static void draw_bar(struct ctx *c, u8 *fb, u32 pos, u32 dur, s32 paused, s32 li
 		text(fb, x, y + 7, "NO SOUND", C_ACCENT, 1, 0);
 		return;
 	}
-	e = scat(t, c->mute ? I_MUTE : I_VOL);
+	e = scat(t, c->mute ? I_MUTE : I_VOL " ");
 	if (!c->mute)
 		num(e, c->vol, 1);
 	text(fb, W - 4 - text_w(t, 1), y + 7, t, c->mute ? C_ACCENT : C_GREY, 1, 0);
@@ -1696,9 +1702,9 @@ static void draw_sleep(struct ctx *c, u8 *fb, s32 solid, s32 lift);
 /* Paused, the bar has the controls under it; playing, it is the bar alone. */
 static void draw_osd(struct ctx *c, u8 *fb)
 {
-	s32 lift = c->paused ? HINT_H : 0;
+	s32 lift = c->paused ? hint_h(HINT_VIDEO("PLAY")) : 0;
 	if (lift)
-		hint_strip(fb, HINT_PAUSED);
+		hint_strip(fb, HINT_VIDEO("PLAY"));
 	draw_sleep(c, fb, 1, lift);
 	draw_bar(c, fb, play_pos(c), c->hd.duration_ms, c->paused, lift);
 }
@@ -2739,7 +2745,7 @@ static s32 menu_row_h(struct ctx *c, struct menu *m, s32 k)
 static void draw_menu(struct ctx *c, struct menu *m)
 {
 	u8 *fb = backbuf(c);
-	s32 k, y, y0 = 0, bottom = H - (m->foot ? 12 : 0) - (m->hint ? HINT_H : 0);
+	s32 k, y, y0 = 0, bottom = H - (m->foot ? 12 : 0) - (m->hint ? hint_h(m->hint) : 0);
 	fill(fb, 0, 0, W, H, C_BLACK);
 	if (m->title || m->corner) {
 		y0 = m->title && wrap(0, 0, 0, m->title, 0, 19, 2) > 1 ? 23 : 13;
@@ -2984,9 +2990,9 @@ static void draw_playing(struct ctx *c)
 	corner(c, fb, 3);
 	fill(fb, 0, y, W, 1, C_DIM);
 	wrap(fb, 5, y + 10, STR(c, EP(c, c->s_item).name), C_WHITE, 25, 5);
-	hint_strip(fb, c->s_paused ? HINT_PAUSED : HINT_PLAYING);
-	draw_sleep(c, fb, 0, HINT_H);
-	draw_bar(c, fb, (u32)music_sec(c) * 1000, music_total(c) * 1000, c->s_paused, HINT_H);
+	hint_strip(fb, c->s_paused ? HINT_TRACK("PLAY") : HINT_TRACK("PAUSE"));
+	draw_sleep(c, fb, 0, hint_h(HINT_TRACK("PLAY")));
+	draw_bar(c, fb, (u32)music_sec(c) * 1000, music_total(c) * 1000, c->s_paused, hint_h(HINT_TRACK("PLAY")));
 	show(c);
 }
 
@@ -3191,7 +3197,7 @@ static s32 sleep_screen(struct ctx *c, s32 i)
 			on = is;
 			WHERE("sleep sound");
 			fill(fb, 0, 0, W, H, C_BLACK);
-			center(fb, 20, on ? I_PLAY : I_STOP, on ? C_MARK : C_GREY, 2);
+			center(fb, 24, on ? "PLAYING" : "STOPPED", on ? C_MARK : C_GREY, 1);
 			if (text_w(name, 2) <= W - 8)
 				center(fb, 50, name, C_WHITE, 2);
 			else
@@ -3199,7 +3205,7 @@ static s32 sleep_screen(struct ctx *c, s32 i)
 			if (sleep_str(c, t))
 				center(fb, 82, t, C_GREY, 1);
 			corner(c, fb, 3);
-			hint_strip(fb, on ? HINT_ITEMS HINT_GAP I_JPRESS I_STOP : HINT_ITEMS HINT_GAP I_JPRESS I_PLAY);
+			hint_strip(fb, on ? HINT_SOUND("STOP") : HINT_SOUND("PLAY"));
 			show(c);
 			drawn = now();
 			redraw = 0;
@@ -3323,15 +3329,13 @@ static void radio_draw(struct ctx *c)
 	for (i = 0; i < 4 && on; i++)
 		fill(fb, W - 30 + i * 6, 26 - i * 4, 4, 5 + i * 4, i < bars ? C_ACCENT : C_SEL);
 	if (!on)
-		text(fb, 8, 16, I_STOP, C_GREY, 1, 0);
+		text(fb, 8, 16, "RADIO OFF", C_GREY, 1, 0);
 	else if (kept)
-		text(fb, 8, 16, c->fm_unsaved ? I_SAVED " " I_SD " ?" : I_SAVED, C_MARK, 1, 0);
+		text(fb, 8, 16, c->fm_unsaved ? "SAVED " I_SD " ?" : "SAVED", C_MARK, 1, 0);
 	if (sleep_str(c, t))
 		text(fb, 8, 76, t, C_GREY, 1, 0);
 	corner(c, fb, 3);
-	hint_strip(fb, !on ? I_JPRESS I_PLAY :
-	           kept ? I_JLR I_TUNE HINT_GAP HINT_ITEMS HINT_GAP I_JPRESS I_STOP HINT_GAP I_JPRESS I_HOLD I_DEL :
-	           I_JLR I_TUNE HINT_GAP HINT_ITEMS HINT_GAP I_JPRESS I_STOP HINT_GAP I_JPRESS I_HOLD I_ADD);
+	hint_strip(fb, !on ? HINT_RADIO_OFF : kept ? HINT_RADIO("REMOVE") : HINT_RADIO("SAVE"));
 	show(c);
 }
 
@@ -3377,7 +3381,7 @@ static void radio_scan(struct ctx *c)
 			scat(e, " MHZ");
 			e = num(l2, c->fm_n, 1);
 			scat(e, " FOUND");
-			message4(c, 0, "SCANNING", l1, l2, I_BACK I_STOP);
+			message4(c, 0, "SCANNING", l1, l2, I_BACK " STOP");
 		}
 	}
 	if (done && c->fm_n) {

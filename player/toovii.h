@@ -249,7 +249,7 @@ static void fill(u8 *fb, s32 x, s32 y, s32 w, s32 h, u16 col)
  * Draws text in the 5x7 font, 6 px per character at scale 1; at most n
  * characters when n is not 0. The font has capitals only: small letters are
  * drawn as capitals, and what it lacks as a space. The bytes from 0x80 are
- * the icons (icons.h): nine rows high, a row above the letters and one
+ * the icons (icons.h): ICON_ROWS rows high, as many above the letters as
  * below, as wide as each is, and one character each for n.
  */
 static s32 glyph_w(u8 ch) { return ch >= 0x80 && ch < 0x80 + N_ICONS ? icons[ch - 0x80][0] + 2 : 6; }
@@ -262,10 +262,10 @@ static s32 text(u8 *fb, s32 x, s32 y, const char *s, u16 col, s32 sc, s32 n)
 		s32 cx, cy;
 		if (ch >= 0x80 && ch < 0x80 + N_ICONS) {
 			const unsigned short *ic = icons[ch - 0x80];
-			for (cy = 0; cy < 9; cy++)
+			for (cy = 0; cy < ICON_ROWS; cy++)
 				for (cx = 0; cx < ic[0]; cx++)
 					if (ic[1 + cy] & (1 << cx))
-						fill(fb, x + cx * sc, y + (cy - 1) * sc, sc, sc, col);
+						fill(fb, x + cx * sc, y + (cy - (ICON_ROWS - 7) / 2) * sc, sc, sc, col);
 			x += (ic[0] + 2) * sc;
 			if (n && !--n)
 				break;
@@ -320,20 +320,44 @@ static void center(u8 *fb, s32 y, const char *s, u16 col, s32 sc)
 }
 
 /*
- * The one place for what the controls do on a screen: the last 12 rows,
- * icons from icons.h (a control, then what it does), only for what is not
- * plain from the screen itself. The scheme is the table in README.md.
+ * The one place for what the controls do on a screen: lines along the
+ * bottom, each a control's picture (white) and a word for what it does
+ * there (grey), as game consoles show them. The joystick is drawn as a
+ * joystick; arrows after it are the way to push it, none is its press. The
+ * Back button is a turned-back arrow. A hint is one to three lines ("\n");
+ * what follows a tab is set against the right edge. Back is at the left of
+ * the last line and the joystick's press at its right, as the two controls
+ * are under the screen. Only what is not plain from the screen is shown.
+ * The scheme is the table in README.md.
  */
-#define HINT_H 12
+#define HINT_LINE 16
+static s32 hint_h(const char *hint)
+{
+	s32 n = 1;
+	for (; *hint; hint++)
+		if (*hint == '\n')
+			n++;
+	return n * HINT_LINE + 2;
+}
 static void hint_strip(u8 *fb, const char *hint)
 {
-	fill(fb, 0, H - HINT_H, W, HINT_H, C_BLACK);
-	s32 x = 4;
-	fill(fb, 0, H - HINT_H, W, 1, C_DIM);
-	/* the controls white, what they do grey */
+	s32 h = hint_h(hint), x = 3, y = H - h + 6;
+	fill(fb, 0, H - h, W, h, C_BLACK);
+	fill(fb, 0, H - h, W, 1, C_DIM);
 	for (; *hint; hint++) {
 		u8 ch = (u8)*hint;
-		x = text(fb, x, H - 9, hint, ch > 0x80 && ch < ICON_CONTROLS && ch != 0x82 ? C_WHITE : C_GREY, 1, 1);
+		if (ch == '\n') {
+			x = 3;
+			y += HINT_LINE;
+		} else if (ch == '\t') {
+			const char *p;
+			s32 w = 0;
+			for (p = hint + 1; *p && *p != '\n'; p++)
+				w += glyph_w((u8)*p);
+			x = W - 2 - w;
+		} else {
+			x = text(fb, x, y, hint, ch >= 0x80 ? C_WHITE : C_GREY, 1, 1);
+		}
 	}
 }
 

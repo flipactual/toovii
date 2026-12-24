@@ -112,110 +112,157 @@ def joy(up=0, down=0, left=0, right=0, press=0):
 def flip(g): return [r[::-1] for r in g]
 
 ICONS = [
-('SD', "the microSD card", [
- " ######  ",
- "## # # # ",
- "## # # # ",
- "######## ",
- "######## ",
- "####### ",
- "####### ",
- "######## ",
- "######## "]),
-('JPRESS', "joystick: press", joy(press=1)),
-('POWER', "off", [
- "    #    ",
- "  # # #  ",
- " #  #  # ",
- "#   #   #",
- "#   #   #",
- "#       #",
- " #     # ",
- "  #####  ",
- "         "]),
-('JUP', "joystick: up", joy(up=1)),
-('JDOWN', "joystick: down", joy(down=1)),
-('JLEFT', "joystick: left", joy(left=1)),
-('JRIGHT', "joystick: right", joy(right=1)),
-('JUD', "joystick: up / down", joy(up=1, down=1)),
-('JLR', "joystick: left / right", joy(left=1, right=1)),
-('KRIGHT', "knob: turn right", [
- "  ###    ",
- " #   # # ",
- "#     ## ",
- "#    ### ",
- "#        ",
- "#       #",
- "#       #",
- " #     # ",
- "  #####  "]),
-('KLEFT', "knob: turn left", flip([
- "  ###    ",
- " #   # # ",
- "#     ## ",
- "#    ### ",
- "#        ",
- "#       #",
- "#       #",
- " #     # ",
- "  #####  "])),
-('KPRESS', "knob: press", [
- "  #####  ",
- " #     # ",
- "#       #",
- "#  ###  #",
- "#  ###  #",
- "#  ###  #",
- "#       #",
- " #     # ",
- "  #####  "]),
-('BACK', "the Back button", [
- "           ",
- "           ",
- " ######### ",
- "###########",
- "###########",
- "###########",
- " ######### ",
- "           ",
- "           "]),
-('HOLD', "after a control: held", [
- "       ",
- "       ",
- "       ",
- "# # # #",
- "# # # #",
- "       ",
- "       ",
- "       ",
- "       "]),
-# what a control does
-('PLAY', "play", ["     ","#    ","##   ","###  ","#### ","###  ","##   ","#    ","     "]),
-('PAUSE', "pause", ["     ","## ##","## ##","## ##","## ##","## ##","## ##","## ##","     "]),
-('STOP', "stop", ["       ","       ","#####  ","#####  ","#####  ","#####  ","#####  ","       ","       "][:9]),
-('PREV', "the one before", ["        ","#     # ","#    ## ","#   ### ","#  #### ","#   ### ","#    ## ","#     # ","        "]),
-('NEXT', "the next one", ["        ","#     # ","##    # ","###   # ","####  # ","###   # ","##    # ","#     # ","        "]),
-('REW', "seek back", ["         ","   #   # ","  ##  ## "," ### ### ","######## "," ### ### ","  ##  ## ","   #   # ","         "]),
-('FWD', "seek forward", ["         ","#   #    ","##  ##   ","### ###  ","######## ","### ###  ","##  ##   ","#   #    ","         "]),
-('TUNE', "tune", ["         ","    #    ","    #    ","# # # # #","# # # # #","#########","         ","         ","         "]),
-('ADD', "save", ["       ","   #   ","   #   ","   #   ","#######","   #   ","   #   ","   #   ","       "]),
-('DEL', "remove", ["       ","#     #"," #   # ","  # #  ","   #   ","  # #  "," #   # ","#     #","       "]),
-('SAVED', "a saved station", ["       ","#######","#######","#######","#######","#######","### ###","##   ##","#     #"]),
-('MOON', "the sleep timer", ["   ###  ","  ##    "," ##     "," ##     "," ##     "," ###   #","  ##### ","   ###  ","        "]),
-('VOL', "the volume", ["    #    ","   ##  # ","#####   #","##### # #","##### # #","#####   #","   ##  # ","    #    ","         "]),
-('MUTE', "muted", ["    #     ","   ##     ","##### # # ","#####  #  ","##### # # ","#####     ","   ##     ","    #     ","          "]),
+('SD', 'the microSD card', [
+ ' ######  ',
+ '## # # # ',
+ '## # # # ',
+ '######## ',
+ '######## ',
+ '####### ',
+ '####### ',
+ '######## ',
+ '######## ',
+]),
+('JOY', 'the joystick, seen from the front: its round cap in its collar; alone it comes with PRESS or HOLD', [
+ '  ###  ',
+ ' #   # ',
+ '# ### #',
+ '# ### #',
+ '# ### #',
+ ' #   # ',
+ '  ###  ',
+]),
+('POWER', 'off', [
+ '    #    ',
+ '  # # #  ',
+ ' #  #  # ',
+ '#   #   #',
+ '#   #   #',
+ '#       #',
+ ' #     # ',
+ '  #####  ',
+ '         ',
+]),
+('LR', 'the joystick pushed left or right', [
+ '      ###      ',
+ '  #  #   #  #  ',
+ ' ## # ### # ## ',
+ '### # ### # ###',
+ ' ## # ### # ## ',
+ '  #  #   #  #  ',
+ '      ###      ',
+]),
+('UD', 'the joystick pushed up or down', [
+ '   #   ',
+ '  ###  ',
+ ' ##### ',
+ '       ',
+ '  ###  ',
+ ' #   # ',
+ '# ### #',
+ '# ### #',
+ '# ### #',
+ ' #   # ',
+ '  ###  ',
+ '       ',
+ ' ##### ',
+ '  ###  ',
+ '   #   ',
+]),
+('BACK', 'the Back button: an arrow that turns back', [
+ '           ',
+ '   #       ',
+ '  ##       ',
+ ' ######### ',
+ '########## ',
+ ' #########',
+ '  ##    ##',
+ '   #    ##',
+ '        ##',
+ '  ########',
+ '  ####### ',
+]),
+('PLAY', 'play', [
+ '     ',
+ '#    ',
+ '##   ',
+ '###  ',
+ '#### ',
+ '###  ',
+ '##   ',
+ '#    ',
+ '     ',
+]),
+('PAUSE', 'pause', [
+ '     ',
+ '## ##',
+ '## ##',
+ '## ##',
+ '## ##',
+ '## ##',
+ '## ##',
+ '## ##',
+ '     ',
+]),
+('STOP', 'stop', [
+ '       ',
+ '       ',
+ '#####  ',
+ '#####  ',
+ '#####  ',
+ '#####  ',
+ '#####  ',
+ '       ',
+ '       ',
+]),
+('MOON', 'the sleep timer', [
+ '   ###  ',
+ '  ##    ',
+ ' ##     ',
+ ' ##     ',
+ ' ##     ',
+ ' ###   #',
+ '  ##### ',
+ '   ###  ',
+ '        ',
+]),
+('VOL', 'the volume', [
+ '    #    ',
+ '   ##  # ',
+ '#####   #',
+ '##### # #',
+ '##### # #',
+ '#####   #',
+ '   ##  # ',
+ '    #    ',
+ '         ',
+]),
+('MUTE', 'muted', [
+ '    #     ',
+ '   ##     ',
+ '##### # # ',
+ '#####  #  ',
+ '##### # # ',
+ '#####     ',
+ '   ##     ',
+ '    #     ',
+ '          ',
+]),
 ]
+# every icon is 15 rows, the middle of them on the middle of a line of letters (shorter ones get empty rows)
+ROWS = 15
+ICONS = [(n, w, [""] * ((ROWS - len(g)) // 2) + g + [""] * (ROWS - len(g) - (ROWS - len(g)) // 2)) for n, w, g in ICONS]
 LOADER_ICONS = 3
 
 def icons_h(out):
     with open(out, "w") as f:
         f.write("/* generated by font.py: icons, drawn by text() for the bytes 0x80.. */\n")
         for i, (name, what, g) in enumerate(ICONS):
-            assert len(g) == 9 and max(len(r) for r in g) <= 11, name
+            assert len(g) == ROWS and max(len(r) for r in g) <= 15, name
             f.write('#define I_%s "\\x%02x"   /* %s */\n' % (name, 0x80 + i, what))
-        f.write("#define ICON_CONTROLS 0x%02x   /* icons below this are the controls themselves */\n" % (0x80 + [n for n, w, g in ICONS].index('PLAY')))
+        f.write("#define ICON_ROWS %d\n" % ROWS)
         f.write("#ifdef LOADER\n#define N_ICONS %d\n#else\n#define N_ICONS %d\n#endif\n" % (LOADER_ICONS, len(ICONS)))
-        f.write("/* the width, then nine rows, bit 0 at the left */\nstatic const unsigned short icons[N_ICONS][10] = {\n")
+        f.write("/* the width, then the rows, bit 0 at the left */\nstatic const unsigned short icons[N_ICONS][1 + ICON_ROWS] = {\n")
         for i, (name, what, g) in enumerate(ICONS):
             if i == LOADER_ICONS:
                 f.write("#ifndef LOADER\n")
@@ -244,38 +291,7 @@ def main(out):
             f.write("  " + ",".join("0x%02x" % v for v in tab[i:i+20]) + ",\n")
         f.write("};\n")
 
-def legend(out):
-    """every icon with what it means, as the speaker would draw it: a 640x512 PNG (the screen at 4x)"""
-    import zlib, struct
-    W, H = 640, 512
-    px = bytearray(W * H * 3)
-    def dot(x, y, s, c):
-        for j in range(s):
-            for i in range(s):
-                if 0 <= x + i < W and 0 <= y + j < H:
-                    px[((y + j) * W + x + i) * 3:((y + j) * W + x + i) * 3 + 3] = c
-    def draw(rows, x, y, s, c):
-        for j, r in enumerate(rows):
-            for i, ch in enumerate(r):
-                if ch == '#':
-                    dot(x + i * s, y + j * s, s, c)
-    per = (len(ICONS) + 1) // 2
-    step = H // per
-    controls = [n for n, w, g in ICONS].index('PLAY')
-    for k, (name, what, g) in enumerate(ICONS):
-        x, y = (k // per) * 320 + 10, (k % per) * step + (step - 27) // 2
-        draw(g, x, y, 3, bytes((255, 255, 255)) if k < controls else bytes((170, 170, 170)))
-        for i, ch in enumerate(what.upper()):
-            draw(G.get(ch, G['?']), x + 44 + i * 12, y + 6, 2, bytes((100, 110, 125)))
-    raw = b''.join(b'\0' + bytes(px[y * W * 3:(y + 1) * W * 3]) for y in range(H))
-    ch = lambda t, d: struct.pack('>I', len(d)) + t + d + struct.pack('>I', zlib.crc32(t + d))
-    open(out, 'wb').write(b'\x89PNG\r\n\x1a\n' + ch(b'IHDR', struct.pack('>IIBBBBB', W, H, 8, 2, 0, 0, 0)) +
-                          ch(b'IDAT', zlib.compress(raw)) + ch(b'IEND', b''))
-
 if __name__ == "__main__":
-    if sys.argv[1:2] == ["legend"]:
-        legend(sys.argv[2])
-        sys.exit(0)
     out = sys.argv[1] if len(sys.argv) > 1 else "font.h"
     main(out)
     icons_h(out[:-len("font.h")] + "icons.h")

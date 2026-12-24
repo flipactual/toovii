@@ -108,26 +108,34 @@ one press.
 
 ### What the screens show
 
-No titles, no position counts ("3/12"), no words that only label a control.
-A strip along the bottom, in the same place on every screen that has one,
-shows the controls that are not obvious there, as icons: the control in
-white, what it does in grey. Browse screens have no strip (move and press
-are obvious). The icons (`font.py` holds them, one list; `v27/previews/22-icon-legend.png`
-shows them all):
+No titles, no position counts ("3/12"). Lines along the bottom, in the same
+place on every screen that has them, say what the controls do there, the
+way game consoles do: a picture of the control in white, then a word in
+grey.
 
-- joystick: a cross with the pushed arm filled (up, down, left, right, up/down,
-  left/right), or its centre filled (press); three dashes after it: held
-- knob: a ring; turned: with an arrow head; pressed: with a dot
-- Back: a solid bar; power: the usual ring and stroke
-- what they do: play, pause, stop, previous, next, back, forward, tune,
-  save (+), remove (x), a saved station (flag), sleep timer (moon), volume, mute
-- the microSD card, wherever a message is about the card
+- the joystick is a ring with a solid middle (its round cap, from the
+  front). With an arrow head each side: push it left or right; with one
+  above and one below: up or down; alone it is followed by `PRESS:` or
+  `HOLD:`
+- Back is an arrow that turns back
+- the last line has Back at its left and the joystick's press at its right,
+  as the two controls are under the screen (the knob, the Back button, the
+  joystick, from left to right)
 
-Words are kept only where an icon cannot say it: YES / NO on a question,
-"OFF IN n S" and "STAY ON" in the timer's last minute, the names of things
-(videos, albums, sounds, the Home rows, the radio list's TUNE and SCAN),
-"n EPISODES", and what went wrong (INSERT CARD, BAD FILE, CAN'T PLAY, NO
-RADIO, STOPPED and their one or two lines of what to do).
+Browse screens (Home, the shelf, lists) have no hint lines; a video has
+them while it is paused. The knob has none: it is the volume everywhere,
+and the level shows when it moves. The pictures are in `font.py` (one list,
+15 rows each); the lines are strings in `player.c` (`HINT_...`) drawn by
+`hint_strip()` in `toovii.h`. Four rounds of readers who were given only
+the screenshots and "a small speaker with a screen, a joystick, a volume
+knob you can press, and a back button" read every hint correctly in the
+last three; what they still could not tell from the picture alone is that
+the ring is the joystick and not the knob (findings/07, "Hints, v28").
+
+Status marks: play / pause by the time, a moon for the sleep timer, a
+speaker for the volume (struck out: mute), the microSD card wherever a
+message is about the card. The radio says SAVED and RADIO OFF in words, a
+sleep sound PLAYING and STOPPED.
 
 The volume shows as an icon and the level for a moment after the knob
 moves; mute as its icon for as long as it lasts. The bar of a video or a

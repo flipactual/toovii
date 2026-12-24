@@ -200,7 +200,7 @@ void loader_main(void *arg)
 		if (r > 0 && held) {
 			/* which kind of reset it was, for whoever is asked about it */
 			say(0, "STOPPED", held == 8 ? "THE PLAYER CRASHED (W)" : held == 20 ? "THE PLAYER CRASHED (E)" :
-			    "THE PLAYER CRASHED (A)", I_JPRESS);
+			    "THE PLAYER CRASHED (A)", "\t" I_JOY " PRESS: TRY AGAIN");
 			/* a key within two minutes, or off: the battery is not
 			 * spent on this screen */
 			for (i = 0, r = 0; i < 600 && !r; i++) {
