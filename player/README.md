@@ -132,9 +132,19 @@ in `player.c`; the test is h9-hints.
   the dial); alone it is followed by `PRESS:` or `HOLD:`
 - Back is an arrow that turns back: `BACK`, `NO`, `STOP`, and on Home's
   first row and the loader's screens `HOLD: POWER OFF`
-- the last line has Back at its left and the joystick's press at its right,
+- the last line has Back at its left and the joystick's press or hold at its right,
   as the two controls are under the screen (the knob, the Back button, the
   joystick, from left to right)
+
+What stands in front of a label has a column of its own, so labels start at
+the same x in every row and on every screen (v31): a track's number (set to
+the right, without leading zeros), the speaker on the row that is heard (in
+place of its number), the sleep timer's moon, and the pictures of the hint
+lines, whose right-hand side is a second column. "01 Name", "1. Name",
+"1-02 Name" and "S05E03 - Name" are taken apart when most of the list's
+names start with a number; the column is wider, for the whole list, where
+the numbers are. Home's large rows have a column a little narrower. Sizes:
+`COL_...` in `toovii.h`, `list_cols()` and `row()` in `player.c`.
 
 Browse screens (the shelf, lists) have no hint lines; the sleep timer's row
 says `PRESS: CHANGE` while it is the selected one. Without the panel the

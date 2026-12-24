@@ -122,6 +122,7 @@ struct menu {
 	const char *note;                           /* under the first row while it is the selected one */
 	const char *hint;                           /* the hint strip: icons for what the keys do */
 	u8 big;                                     /* four large rows */
+	u8 nums;                                    /* the names may start with a number: a column of its own */
 	u8 plain;                                   /* the title is a hint or the date: grey, one line */
 };
 
@@ -300,8 +301,8 @@ static const char *host_where;
 #define HINT_SOUND(press) H_STEP H_BACK H_PRESS(press)
 /* the radio: up is the station above on the dial, down the one below */
 #define H_RADIO I_LR " TUNE\t" I_UD " STATION\n"
-#define HINT_RADIO(hold) H_RADIO H_PRESS("RADIO OFF") "\n" H_BACK "\t" I_JOY " HOLD: " hold
-#define HINT_RADIO_FULL H_RADIO H_PRESS("RADIO OFF") "\n" H_BACK
+#define HINT_RADIO(hold) H_RADIO I_JOY " PRESS: RADIO OFF\n" H_BACK "\t" I_JOY " HOLD: " hold
+#define HINT_RADIO_FULL H_RADIO I_JOY " PRESS: RADIO OFF\n" H_BACK
 #define HINT_RADIO_OFF H_BACK H_PRESS("RADIO ON")
 #define HINT_OFF I_BACK " HOLD: POWER OFF"
 #define HINT_CLOSE H_BACK
@@ -466,7 +467,6 @@ static s32 hints(struct ctx *c, u8 *fb, const char *hint, s32 lift, s32 due)
 {
 	char t[200], *e = t;
 	s32 h, y;
-	const char *p;
 	if (!due) {
 		hint_said(c, 0);
 		return 0;
@@ -481,16 +481,7 @@ static s32 hints(struct ctx *c, u8 *fb, const char *hint, s32 lift, s32 due)
 	y = H - lift - h;
 	fill(fb, 0, y, W, h, C_BLACK);
 	fill(fb, 0, y, W, 1, C_DIM);
-	y += 6;
-	p = hint_run(fb, 3, y, t);
-	while (*p) {
-		if (*p == '\n') {
-			y += HINT_LINE;
-			p = hint_run(fb, 3, y, p + 1);
-		} else {
-			p = hint_run(fb, W - 2 - hint_w(p + 1), y, p + 1);
-		}
-	}
+	hint_lines(fb, y + 6, t);
 	return 1;
 }
 
@@ -1691,18 +1682,121 @@ static void draw_shelf(struct ctx *c)
 }
 
 /*
- * The list: a line each, cut at 25 characters, except the selected episode,
- * whose name is shown in full on as many lines as it needs (up to five,
- * which is the whole list).
+ * The rows of a list: a column for what comes before the label (the number
+ * of a track or an episode, a picture, the speaker on the row that is heard),
+ * then the labels, all from the same x. The column has room for two digits,
+ * so that it is the same in every list; one with longer numbers ("S05E03",
+ * "1-02") has a wider one, for all of its rows.
  */
-#define B_TOP 66
-#define B_ROW 15
-#define B_CHARS 25
-static s32 row_h(struct ctx *c, s32 k)
+struct cols { s32 x, chars, nums; };            /* where the labels start, how many characters of them fit */
+
+/* How many characters of a name are its number, and in *rest the label
+ * after it: "02 RING ROAD", "2. RING ROAD", "1-02 RING ROAD",
+ * "S05E03 - TITLE", "S05E03". 0 when it does not start with one. */
+static s32 name_num(const char *s, const char **rest)
 {
-	if (k != c->lb->sel)
-		return B_ROW;
-	return B_ROW - 10 + 10 * wrap(0, 0, 0, STR(c, EP(c, ep_video(c, k)).name), 0, B_CHARS, 5);
+	s32 i = 0, k, code = (s[0] | 32) == 's' && digit(s[1]);
+	*rest = s;
+	if (code) {
+		for (i = 1; digit(s[i]); i++)
+			;
+		if ((s[i] | 32) != 'e' || !digit(s[i + 1]))
+			return 0;
+		i++;
+	}
+	for (k = i; digit(s[i]); i++)
+		;
+	if (!code && i && s[i] == '-' && digit(s[i + 1]))
+		for (k = ++i; digit(s[i]); i++)
+			;
+	if (i == k || i - k > 3 || i > 8)
+		return 0;
+	k = i;
+	if (s[i] == '.' || s[i] == ')')
+		i++;
+	else if (s[i] && s[i] != ' ' && s[i] != '-')
+		return 0;
+	while (s[i] == ' ')
+		i++;
+	if (s[i] == '-' && (s[i + 1] == ' ' || i == k))
+		for (i++; s[i] == ' '; i++)
+			;
+	*rest = s + i;
+	return k;
+}
+
+/* The columns of a list. Its names are taken apart when most of them start
+ * with a number: "7 RINGS" among names without one stays whole. */
+static void list_cols(struct ctx *c, struct cols *k,
+                      const char *(*name)(struct ctx *c, s32 i), s32 n, s32 nums)
+{
+	const char *rest;
+	s32 i, w, most = 2, with = 0;
+	k->x = COL_X + COL_W;
+	k->nums = 0;
+	for (i = 0; nums && i < n; i++) {
+		w = name_num(name(c, i), &rest);
+		with += w > 0;
+		if (w > most)
+			most = w;
+	}
+	if (with * 2 > n) {
+		k->nums = 1;
+		k->x += (most - 2) * 6;
+	}
+	k->chars = (W + 1 - k->x) / 6;
+}
+
+/* Draws a row and returns its height; with fb 0 only that. The selected
+ * one is shown in full, on up to max lines; when that is not enough beside
+ * the column, across the whole row. */
+#define ROW 15
+static s32 row(u8 *fb, s32 y, const char *s, const struct cols *k, s32 sel, s32 on, s32 max)
+{
+	const char *t = s;
+	s32 x = k->x, n = k->chars, h = ROW, num = 0;
+	u16 col = sel ? C_WHITE : C_GREY;
+	if ((u8)*s >= 0x80) {                       /* a picture and a space */
+		t = s + 2;
+	} else if (k->nums) {
+		num = name_num(s, &t);
+	}
+	if (sel) {
+		if (wrap(0, 0, 0, t, 0, n, max + 1) > max)
+			t = s, x = 5, n = 25, num = on = 0;
+		h = wrap(0, 0, 0, t, 0, n, max);
+		h = ROW - 10 + 10 * (h ? h : 1);
+	}
+	if (!fb)
+		return h;
+	if (sel) {
+		fill(fb, 0, y, W, h - 1, C_SEL);
+		fill(fb, 0, y, 2, h - 1, C_MARK);
+		wrap(fb, x, y + 4, t, col, n, max);
+	} else {
+		text_cut(fb, x, y + 4, t, col, 1, n);
+	}
+	if (on) {                                   /* the one that is heard: a speaker, for its number */
+		col_icon(fb, COL_X, y + 4, x - COL_X, (u8)I_VOL[0], C_MARK);
+	} else if (t != s && (u8)*s >= 0x80) {
+		col_icon(fb, COL_X, y + 4, x - COL_X, (u8)*s, col);
+	} else if (num) {
+		for (; *s == '0' && digit(s[1]); s++)
+			num--;
+		text(fb, x - 5 - (num * 6 - 1), y + 4, s, col, 1, num);
+	}
+	return h;
+}
+
+/* The names of the show or album that is open. */
+static const char *track_name(struct ctx *c, s32 i) { return STR(c, EP(c, ep_video(c, i)).name); }
+
+/* The episodes: a line each, the selected one in full on up to five, which
+ * is the whole list. */
+#define B_TOP 66
+static s32 ep_row(struct ctx *c, u8 *fb, s32 y, const struct cols *cols, s32 k)
+{
+	return row(fb, y, track_name(c, k), cols, k == c->lb->sel, 0, 5);
 }
 
 static void draw_list(struct ctx *c)
@@ -1710,10 +1804,12 @@ static void draw_list(struct ctx *c)
 	u8 *fb = backbuf(c);
 	const char *name = show_name(c, c->lb->shw);
 	s32 i, k, y, n = ep_count(c), bar;
+	struct cols cols;
 	WHERE("episodes");
+	list_cols(c, &cols, track_name, n, 1);
 	if (c->lb->sel < c->lb->top)
 		c->lb->top = c->lb->sel;
-	while (B_TOP + (c->lb->sel - c->lb->top) * B_ROW + row_h(c, c->lb->sel) > H)
+	while (B_TOP + (c->lb->sel - c->lb->top) * ROW + ep_row(c, 0, 0, &cols, c->lb->sel) > H)
 		c->lb->top++;
 	/* the middle of the frame (rows 38..88) under the title bar */
 	if (still(c, ep_video(c, c->lb->sel), fb))
@@ -1724,16 +1820,8 @@ static void draw_list(struct ctx *c)
 	fill(fb, 0, 64, W, H - 64, C_BLACK);
 	fill(fb, 0, 64, W, 1, C_DIM);
 	wrap(fb, 4, 3, name, C_ACCENT, 19, 2);
-	for (k = c->lb->top, y = B_TOP; k < n && y + row_h(c, k) <= H; y += row_h(c, k), k++) {
-		const char *t = STR(c, EP(c, ep_video(c, k)).name);
-		if (k == c->lb->sel) {
-			fill(fb, 0, y, W, row_h(c, k) - 1, C_SEL);
-			fill(fb, 0, y, 2, row_h(c, k) - 1, C_MARK);
-			wrap(fb, 5, y + 4, t, C_WHITE, B_CHARS, 5);
-		} else {
-			text_cut(fb, 5, y + 4, t, C_GREY, 1, B_CHARS);
-		}
-	}
+	for (k = c->lb->top, y = B_TOP; k < n && y + ep_row(c, 0, 0, &cols, k) <= H; k++)
+		y += ep_row(c, fb, y, &cols, k);
 	corner(c, fb, 3);
 	show(c);
 }
@@ -2864,19 +2952,34 @@ static char *sleep_str(struct ctx *c, char *d)
 	return d;
 }
 
-#define M_ROW 15
 #define M_BIG 25
-#define M_CHARS 23
 
-static s32 menu_row_h(struct ctx *c, struct menu *m, s32 k)
+/* Row k: draws it at y (not with fb 0) and returns its height. */
+static s32 menu_row(struct ctx *c, u8 *fb, s32 y, struct menu *m, const struct cols *cols, s32 k)
 {
-	if (m->big)
-		return M_BIG;
-	if (k != m->sel)
-		return M_ROW;
-	if (!k && m->note)
-		return M_ROW + 13;
-	return M_ROW - 10 + 10 * wrap(0, 0, 0, m->name(c, k), 0, M_CHARS, 4);
+	s32 h, sel = k == m->sel, on = m->mark && m->mark(c, k);
+	const char *t = m->name(c, k);
+	if (!m->big) {
+		h = row(fb, y, t, cols, sel, on, 4);
+		if (!sel || k || !m->note)
+			return h;
+		if (fb) {
+			fill(fb, 0, y + h - 1, W, 13, C_SEL);
+			fill(fb, 0, y + h - 1, 2, 13, C_MARK);
+			hint_run(fb, COL_X, y + h + 2, cols->x - COL_X, m->note);
+		}
+		return h + 13;
+	}
+	if (fb) {
+		if (sel) {
+			fill(fb, 0, y, W, M_BIG - 1, C_SEL);
+			fill(fb, 0, y, 2, M_BIG - 1, C_MARK);
+		}
+		text_cut(fb, COL_X + COL_BIG, y + 5, t, sel ? C_WHITE : C_GREY, 2, 12);
+		if (on)
+			col_icon(fb, COL_X, y + 9, COL_BIG, (u8)I_VOL[0], C_MARK);
+	}
+	return M_BIG;
 }
 
 /* A list. Without a title or a corner it has no title row: the rows start at
@@ -2885,11 +2988,13 @@ static void draw_menu(struct ctx *c, struct menu *m)
 {
 	u8 *fb = backbuf(c);
 	s32 k, y, y0 = 0, bottom = H - (m->foot || m->foot_r ? 12 : 0) - (m->hint ? hint_h(m->hint) : 0);
+	struct cols cols;
+	list_cols(c, &cols, m->name, m->n, m->nums);
 	fill(fb, 0, 0, W, H, C_BLACK);
 	if (m->title || m->corner) {
 		y0 = m->title && !m->plain && wrap(0, 0, 0, m->title, 0, 19, 2) > 1 ? 23 : 13;
 		if (m->title && m->plain)
-			hint_run(fb, 3, 3, m->title);       /* Home: what the Back button does there */
+			hint_run(fb, COL_X, 3, COL_BIG, m->title);       /* Home: what the Back button does there */
 		else if (m->title)
 			wrap(fb, 4, 3, m->title, C_ACCENT, 19, 2);
 		if (m->corner && !corner(c, fb, 3))
@@ -2899,26 +3004,10 @@ static void draw_menu(struct ctx *c, struct menu *m)
 	y0 += 2;
 	if (m->sel < m->top)
 		m->top = m->sel;
-	while (y0 + (m->sel - m->top) * (m->big ? M_BIG : M_ROW) + menu_row_h(c, m, m->sel) > bottom)
+	while (y0 + (m->sel - m->top) * (m->big ? M_BIG : ROW) + menu_row(c, 0, 0, m, &cols, m->sel) > bottom)
 		m->top++;
-	for (k = m->top, y = y0; k < m->n && y + menu_row_h(c, m, k) <= bottom; y += menu_row_h(c, m, k), k++) {
-		s32 h = menu_row_h(c, m, k), on = m->mark && m->mark(c, k);
-		const char *t = m->name(c, k);
-		if (k == m->sel) {
-			fill(fb, 0, y, W, h - 1, C_SEL);
-			fill(fb, 0, y, 2, h - 1, C_MARK);
-		}
-		if (m->big)
-			text_cut(fb, 14, y + 5, t, k == m->sel ? C_WHITE : C_GREY, 2, 12);
-		else if (k == m->sel)
-			wrap(fb, 5, y + 4, t, C_WHITE, M_CHARS, 4);
-		else
-			text_cut(fb, 5, y + 4, t, C_GREY, 1, M_CHARS);
-		if (k == m->sel && !k && m->note)
-			hint_run(fb, 5, y + 17, m->note);
-		if (on)                             /* the one that is heard: a speaker */
-			text(fb, m->big ? 3 : W - 13, y + (m->big ? 9 : 4), I_VOL, C_MARK, 1, 0);
-	}
+	for (k = m->top, y = y0; k < m->n && y + menu_row(c, 0, 0, m, &cols, k) <= bottom; k++)
+		y += menu_row(c, fb, y, m, &cols, k);
 	if (!m->corner)
 		corner(c, fb, 3);
 	y = bottom;
@@ -2926,8 +3015,8 @@ static void draw_menu(struct ctx *c, struct menu *m)
 		s32 w = m->foot_r ? text_w(m->foot_r, 1) + 8 : 0;
 		fill(fb, 0, y, W, 1, C_DIM);
 		if (m->foot) {
-			text(fb, 3, y + 3, I_VOL, C_MARK, 1, 0);
-			text_cut(fb, 17, y + 3, m->foot, C_GREY, 1, (W - 17 - w) / 6);
+			col_icon(fb, COL_X, y + 3, COL_BIG, (u8)I_VOL[0], C_MARK);
+			text_cut(fb, COL_X + COL_BIG, y + 3, m->foot, C_GREY, 1, (W - COL_X - COL_BIG - w) / 6);
 		}
 		if (m->foot_r)
 			text(fb, W - 4 - text_w(m->foot_r, 1), y + 3, m->foot_r, C_GREY, 1, 0);
@@ -3113,7 +3202,6 @@ static s32 saver(struct ctx *c)
 /* ---------- music ---------- */
 
 static const char *album_name(struct ctx *c, s32 i) { return show_name(c, i); }
-static const char *track_name(struct ctx *c, s32 i) { return STR(c, EP(c, ep_video(c, i)).name); }
 static s32 album_mark(struct ctx *c, s32 i) { return c->s_kind == S_MUSIC && album_of(c, c->s_item) == i; }
 static s32 track_mark(struct ctx *c, s32 i) { return c->s_kind == S_MUSIC && c->s_item == ep_video(c, i); }
 
@@ -3241,6 +3329,7 @@ static void music(struct ctx *c)
 			m.top = list ? c->lb->top : 0;
 			m.name = list ? track_name : album_name;
 			m.mark = list ? track_mark : album_mark;
+			m.nums = (u8)list;
 			WHERE(list ? "tracks" : "albums");
 			draw_menu(c, &m);
 			if (list)

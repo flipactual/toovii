@@ -325,7 +325,7 @@ static void center(u8 *fb, s32 y, const char *s, u16 col, s32 sc)
  * there (grey), as game consoles show them. The joystick is drawn as a
  * joystick; arrows after it are the way to push it, none is its press. The
  * Back button is a turned-back arrow. A hint is one to three lines ("\n");
- * what follows a tab is set against the right edge. Back is at the left of
+ * what follows a tab is a second column, at the right. Back is at the left of
  * the last line and the joystick's press at its right, as the two controls
  * are under the screen. Only what is not plain from the screen is shown.
  * The scheme is the table in README.md.
@@ -339,6 +339,7 @@ static s32 hint_h(const char *hint)
 			n++;
 	return n * HINT_LINE + 2;
 }
+#ifdef LOADER   /* as it is in the flash: the few hints of the loader's own messages */
 /* One line of a hint from x on: the pictures white, the words grey. Stops at
  * a tab, a new line or the end, and returns where. */
 static const char *hint_run(u8 *fb, s32 x, s32 y, const char *hint)
@@ -369,6 +370,78 @@ static void hint_strip(u8 *fb, const char *hint)
 		}
 	}
 }
+#else
+/*
+ * Columns. Whatever stands in front of a label (a picture, a track's number)
+ * has a column of its own, so that the labels start at the same x in every
+ * row: COL_X + COL_W on every screen (Home's large rows: COL_BIG, since
+ * "SLEEP SOUNDS" would not fit). A picture is in the middle of its column.
+ */
+#define COL_X 3
+#define COL_W 18
+#define COL_BIG 14
+static void col_icon(u8 *fb, s32 x, s32 y, s32 w, u8 icon, u16 col)
+{
+	char t[2];
+	t[0] = (char)icon;
+	t[1] = 0;
+	text(fb, x + (w - 3 - icons[icon - 0x80][0]) / 2, y, t, col, 1, 0);
+}
+/* One line of a hint from x on: the pictures white, each in a column w wide,
+ * the words grey. Stops at a tab, a new line or the end, and returns where. */
+static const char *hint_run(u8 *fb, s32 x, s32 y, s32 w, const char *hint)
+{
+	while (*hint && *hint != '\n' && *hint != '\t') {
+		if ((u8)*hint >= 0x80) {
+			col_icon(fb, x, y, w, (u8)*hint++, C_WHITE);
+			x += w;
+			if (*hint == ' ')
+				hint++;
+		} else {
+			x = text(fb, x, y, hint++, C_GREY, 1, 1);
+		}
+	}
+	return hint;
+}
+static s32 hint_w(const char *p)
+{
+	s32 w = 0;
+	for (; *p && *p != '\n' && *p != '\t'; p++) {
+		if ((u8)*p < 0x80) {
+			w += 6;
+		} else {
+			w += COL_W;
+			if (p[1] == ' ')
+				p++;
+		}
+	}
+	return w;
+}
+/* All the lines of a hint, the first at y. What is set to the right is a
+ * column too: it starts where the longest of it has to. */
+static void hint_lines(u8 *fb, s32 y, const char *hint)
+{
+	const char *p;
+	s32 right = 0;
+	for (p = hint; *p; p++)
+		if (*p == '\t' && hint_w(p + 1) > right)
+			right = hint_w(p + 1);
+	hint = hint_run(fb, COL_X, y, COL_W, hint);
+	while (*hint) {
+		if (*hint == '\n')
+			hint = hint_run(fb, COL_X, y += HINT_LINE, COL_W, hint + 1);
+		else
+			hint = hint_run(fb, W - 2 - right, y, COL_W, hint + 1);
+	}
+}
+static void hint_strip(u8 *fb, const char *hint)
+{
+	s32 h = hint_h(hint);
+	fill(fb, 0, H - h, W, h, C_BLACK);
+	fill(fb, 0, H - h, W, 1, C_DIM);
+	hint_lines(fb, H - h + 6, hint);
+}
+#endif
 
 /* A whole-screen message: an icon (large) or none, a word or two, up to two
  * lines, and the controls. */
