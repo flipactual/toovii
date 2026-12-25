@@ -158,6 +158,15 @@ build.sh` builds with another one. So nothing is laid out in characters:
 The loader has only the characters of its own messages, which `font.py`
 reads from `loader.c`.
 
+Large text (v34) is not the 12 px letters with fat pixels but two sizes of
+their own: 24 px (messages, a track's name, a sleep sound) and 48 px digits
+(the radio, the clock). `fonts/enlarge.py` drew them from Old Wake: slopes
+and curves are smooth, square ends stay square, and the digits are drawn
+anew. They are Playdate fonts too, so a glyph can be touched up in them by
+hand; the build reads the `.fnt` files, not the script. Every glyph is
+exactly twice (four times) as wide as the small one. `font.h` holds only
+the pixels that differ from the smaller size doubled (2 KB for both).
+
 Browse screens (the shelf, lists) have no hint lines; the sleep timer's row
 says `Press: Change` while it is the selected one. Without the panel the
 radio's screen has, under the frequency, the dial: the band, a tick for

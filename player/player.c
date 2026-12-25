@@ -3641,10 +3641,10 @@ static void radio_draw(struct ctx *c)
 	WHERE("radio");
 	fill(fb, 0, 0, W, H, C_BLACK);
 	freq_str(t, c->fm_freq);
-	x = text(fb, 6, 32, t, on ? C_WHITE : C_DIM, 3, 0);
-	text(fb, x + 2, 48, "MHz", C_GREY, 1, 0);
+	x = text(fb, 4, 29, t, on ? C_WHITE : C_DIM, 4, 0);
+	text(fb, x, 53, "MHz", C_GREY, 1, 0);
 	for (i = 0; i < 4 && on; i++)
-		fill(fb, W - 30 + i * 6, 70 - i * 3, 4, 4 + i * 3, i < bars ? C_ACCENT : C_SEL);
+		fill(fb, W - 30 + i * 6, 14 - i * 2, 4, 4 + i * 2, i < bars ? C_ACCENT : C_SEL);
 	if (!on)
 		text(fb, 8, 10, "Radio off", C_GREY, 1, 0);
 	else if (kept)
