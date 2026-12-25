@@ -249,10 +249,10 @@ static void fill(u8 *fb, s32 x, s32 y, s32 w, s32 h, u16 col)
  * Draws text in the 5x7 font, 6 px per character at scale 1; at most n
  * characters when n is not 0. The font has capitals only: small letters are
  * drawn as capitals, and what it lacks as a space. The bytes from 0x80 are
- * the icons (icons.h): ICON_ROWS rows high, as many above the letters as
- * below, as wide as each is, and one character each for n.
+ * the icons (icons.h): all ICON wide and high, as far above the letters as
+ * below, and one character each for n.
  */
-static s32 glyph_w(u8 ch) { return ch >= 0x80 && ch < 0x80 + N_ICONS ? icons[ch - 0x80][0] + 2 : 6; }
+static s32 glyph_w(u8 ch) { return ch >= 0x80 && ch < 0x80 + N_ICONS ? ICON + 2 : 6; }
 
 static s32 text(u8 *fb, s32 x, s32 y, const char *s, u16 col, s32 sc, s32 n)
 {
@@ -262,11 +262,11 @@ static s32 text(u8 *fb, s32 x, s32 y, const char *s, u16 col, s32 sc, s32 n)
 		s32 cx, cy;
 		if (ch >= 0x80 && ch < 0x80 + N_ICONS) {
 			const unsigned short *ic = icons[ch - 0x80];
-			for (cy = 0; cy < ICON_ROWS; cy++)
-				for (cx = 0; cx < ic[0]; cx++)
-					if (ic[1 + cy] & (1 << cx))
-						fill(fb, x + cx * sc, y + (cy - (ICON_ROWS - 7) / 2) * sc, sc, sc, col);
-			x += (ic[0] + 2) * sc;
+			for (cy = 0; cy < ICON; cy++)
+				for (cx = 0; cx < ICON; cx++)
+					if (ic[cy] & (1 << cx))
+						fill(fb, x + cx * sc, y + (cy - (ICON - 7) / 2) * sc, sc, sc, col);
+			x += (ICON + 2) * sc;
 			if (n && !--n)
 				break;
 			continue;
@@ -339,61 +339,22 @@ static s32 hint_h(const char *hint)
 			n++;
 	return n * HINT_LINE + 2;
 }
-#ifdef LOADER   /* as it is in the flash: the few hints of the loader's own messages */
-/* One line of a hint from x on: the pictures white, the words grey. Stops at
- * a tab, a new line or the end, and returns where. */
-static const char *hint_run(u8 *fb, s32 x, s32 y, const char *hint)
-{
-	for (; *hint && *hint != '\n' && *hint != '\t'; hint++)
-		x = text(fb, x, y, hint, (u8)*hint >= 0x80 ? C_WHITE : C_GREY, 1, 1);
-	return hint;
-}
-static s32 hint_w(const char *p)
-{
-	s32 w = 0;
-	for (; *p && *p != '\n' && *p != '\t'; p++)
-		w += glyph_w((u8)*p);
-	return w;
-}
-static void hint_strip(u8 *fb, const char *hint)
-{
-	s32 h = hint_h(hint), y = H - h + 6;
-	fill(fb, 0, H - h, W, h, C_BLACK);
-	fill(fb, 0, H - h, W, 1, C_DIM);
-	hint = hint_run(fb, 3, y, hint);
-	while (*hint) {
-		if (*hint == '\n') {
-			y += HINT_LINE;
-			hint = hint_run(fb, 3, y, hint + 1);
-		} else {
-			hint = hint_run(fb, W - 2 - hint_w(hint + 1), y, hint + 1);
-		}
-	}
-}
-#else
 /*
  * Columns. Whatever stands in front of a label (a picture, a track's number)
  * has a column of its own, so that the labels start at the same x in every
  * row: COL_X + COL_W on every screen (Home's large rows: COL_BIG, since
- * "SLEEP SOUNDS" would not fit). A picture is in the middle of its column.
+ * "SLEEP SOUNDS" would not fit). The picture is at the column's left.
  */
 #define COL_X 3
-#define COL_W 18
+#define COL_W 16
 #define COL_BIG 14
-static void col_icon(u8 *fb, s32 x, s32 y, s32 w, u8 icon, u16 col)
-{
-	char t[2];
-	t[0] = (char)icon;
-	t[1] = 0;
-	text(fb, x + (w - 3 - icons[icon - 0x80][0]) / 2, y, t, col, 1, 0);
-}
 /* One line of a hint from x on: the pictures white, each in a column w wide,
  * the words grey. Stops at a tab, a new line or the end, and returns where. */
 static const char *hint_run(u8 *fb, s32 x, s32 y, s32 w, const char *hint)
 {
 	while (*hint && *hint != '\n' && *hint != '\t') {
 		if ((u8)*hint >= 0x80) {
-			col_icon(fb, x, y, w, (u8)*hint++, C_WHITE);
+			text(fb, x, y, hint++, C_WHITE, 1, 1);
 			x += w;
 			if (*hint == ' ')
 				hint++;
@@ -441,7 +402,6 @@ static void hint_strip(u8 *fb, const char *hint)
 	fill(fb, 0, H - h, W, 1, C_DIM);
 	hint_lines(fb, H - h + 6, hint);
 }
-#endif
 
 /* A whole-screen message: an icon (large) or none, a word or two, up to two
  * lines, and the controls. */

@@ -75,160 +75,199 @@ G = {
 '}': ["##   ","  #  ","  #  ","   # ","  #  ","  #  ","##   "],
 '~': ["     ","     "," #   ","# # #","   # ","     ","     "],
 '\x7f': ["     ","     ","     ","     ","     ","     ","# # #"],   # "..." where a name is cut
-# icons, stored at the control-code slots the player uses
-'\x01': ["#    ","##   ","###  ","#### ","###  ","##   ","#    "],   # play
-'\x02': ["## ##","## ##","## ##","## ##","## ##","## ##","## ##"],   # pause
-'\x03': ["   # ","  ## ","#### ","#### ","#### ","  ## ","   # "],   # speaker
-'\x04': ["  #  "," ### ","#####","     ","     ","     ","     "],   # up arrow
-'\x05': ["     ","     ","     ","     ","#####"," ### ","  #  "],   # down arrow
 }
 
 # ---------- icons ----------
-# Up to 15 rows and 15 columns each; drawn by text() for the bytes 0x80 and up
-# (icons.h has a string macro for each: I_SD " INSERT CARD"). The first
-# LOADER_ICONS of them are all the loader has.
+# One size: every icon is SIZE x SIZE and touches the edges of that box, at
+# least top and bottom or left and right. Drawn by text() for the bytes 0x80
+# and up (icons.h has a string macro for each: I_SD " INSERT CARD"). The
+# first LOADER_ICONS of them are all the loader has.
 #
-# The controls: the joystick is a cross, the knob a solid disc with its mark,
-# the Back button an arrow that turns back.
+# The controls: the joystick is a cross when it is pressed, and two arrows
+# with the stick between them when it is pushed; the knob is a solid disc with
+# its mark, the Back button an arrow that turns back.
+SIZE = 11
 ICONS = [
-('SD', 'the microSD card', [
- ' ######  ',
- '## # # # ',
- '## # # # ',
- '######## ',
- '######## ',
- '####### ',
- '####### ',
- '######## ',
- '######## ',
-]),
-('JOY', 'the joystick: a cross, as its four ways and its press are; alone it comes with PRESS or HOLD', [
- '  ###  ',
- '  ###  ',
- '#######',
- '#######',
- '#######',
- '  ###  ',
- '  ###  ',
-]),
-('POWER', 'off', [
- '    #    ',
- '  # # #  ',
- ' #  #  # ',
- '#   #   #',
- '#   #   #',
- '#       #',
- ' #     # ',
- '  #####  ',
- '         ',
-]),
-('BACK', 'the Back button: an arrow that turns back', [
- '           ',
- '   #       ',
- '  ##       ',
- ' ######### ',
- '########## ',
- ' #########',
- '  ##    ##',
- '   #    ##',
- '        ##',
- '  ########',
- '  ####### ',
-]),
-('LR', 'the joystick pushed left or right: the same cross, with arrow heads outside it', [
- '      ###      ',
- '  #   ###   #  ',
- ' ## ####### ## ',
- '### ####### ###',
- ' ## ####### ## ',
- '  #   ###   #  ',
- '      ###      ',
-]),
-('UD', 'the joystick pushed up or down', [
- '   #   ',
- '  ###  ',
- ' ##### ',
- '',
- '  ###  ',
- '  ###  ',
- '#######',
- '#######',
- '#######',
- '  ###  ',
- '  ###  ',
- '',
- ' ##### ',
- '  ###  ',
- '   #   ',
-]),
-('KNOB', 'the knob: a solid disc with a nick in its rim', [
- '  #####  ',
- ' ### ### ',
- '#### ####',
- '#########',
- '#########',
- '#########',
- '#########',
- ' ####### ',
- '  #####  ',
-]),
-('MOON', 'the sleep timer', [
- '   ###  ',
- '  ##    ',
- ' ##     ',
- ' ##     ',
- ' ##     ',
- ' ###   #',
- '  ##### ',
- '   ###  ',
- '        ',
-]),
-('VOL', 'the volume', [
- '    #    ',
- '   ##  # ',
- '#####   #',
- '##### # #',
- '##### # #',
- '#####   #',
- '   ##  # ',
- '    #    ',
- '         ',
-]),
-('MUTE', 'muted', [
- '    #     ',
- '   ##     ',
- '##### # # ',
- '#####  #  ',
- '##### # # ',
- '#####     ',
- '   ##     ',
- '    #     ',
- '          ',
-]),
+('SD', 'the microSD card', """
+ ########..
+ #.#.#.##..
+ #.#.#.###.
+ #.#.#.###.
+ #########.
+ ########..
+ ########..
+ #########.
+ ##########
+ ##########
+ ##########
+"""),
+('JOY', 'the joystick: a cross; it comes with PRESS or HOLD', """
+ ...#####...
+ ...#####...
+ ...#####...
+ ###########
+ ###########
+ ###########
+ ###########
+ ###########
+ ...#####...
+ ...#####...
+ ...#####...
+"""),
+('POWER', 'off', """
+ .....#.....
+ ..#..#..#..
+ .##..#..##.
+ ##...#...##
+ #....#....#
+ #....#....#
+ #.........#
+ ##.......##
+ .##.....##.
+ ..#######..
+ ...#####...
+"""),
+('BACK', 'the Back button: an arrow that turns back', """
+ ...#.......
+ ..##.......
+ .########..
+ ##########.
+ .##########
+ ..##....###
+ ...#.....##
+ .........##
+ ........###
+ ..########.
+ ..#######..
+"""),
+('LR', 'the joystick pushed left or right: the two arrows, and the stick between them', """
+ ...........
+ ...........
+ ..#.....#..
+ .##.....##.
+ .##.###.##.
+ ###.###.###
+ .##.###.##.
+ .##.....##.
+ ..#.....#..
+ ...........
+ ...........
+"""),
+('UD', 'the joystick pushed up or down', """
+ .....#.....
+ ...#####...
+ ..#######..
+ ...........
+ ....###....
+ ....###....
+ ....###....
+ ...........
+ ..#######..
+ ...#####...
+ .....#.....
+"""),
+('KNOB', 'the knob: a solid disc with a nick in its rim', """
+ ...##.##...
+ .####.####.
+ .####.####.
+ #####.#####
+ ###########
+ ###########
+ ###########
+ ###########
+ .#########.
+ .#########.
+ ...#####...
+"""),
+('MOON', 'the sleep timer', """
+ ....###....
+ ..####.....
+ .####......
+ ####.......
+ ####.......
+ ####.......
+ #####......
+ ######...##
+ .#########.
+ ..#######..
+ ....###....
+"""),
+('VOL', 'the volume', """
+ ....#......
+ ...##....#.
+ ..###.....#
+ #####..#..#
+ #####...#.#
+ #####...#.#
+ #####...#.#
+ #####..#..#
+ ..###.....#
+ ...##....#.
+ ....#......
+"""),
+('MUTE', 'muted', """
+ ....#......
+ ...##......
+ ..###......
+ #####.#...#
+ #####..#.#.
+ #####...#..
+ #####..#.#.
+ #####.#...#
+ ..###......
+ ...##......
+ ....#......
+"""),
+('PLAY', 'it plays', """
+ .##........
+ .####......
+ .#####.....
+ .#######...
+ .#########.
+ .##########
+ .#########.
+ .#######...
+ .#####.....
+ .####......
+ .##........
+"""),
+('PAUSE', 'it is paused', """
+ .###...###.
+ .###...###.
+ .###...###.
+ .###...###.
+ .###...###.
+ .###...###.
+ .###...###.
+ .###...###.
+ .###...###.
+ .###...###.
+ .###...###.
+"""),
 ]
-# every icon is 15 rows, the middle of them on the middle of a line of letters (shorter ones get empty rows)
-ROWS = 15
-ICONS = [(n, w, [""] * ((ROWS - len(g)) // 2) + g + [""] * (ROWS - len(g) - (ROWS - len(g)) // 2)) for n, w, g in ICONS]
+ICONS = [(n, w, [r.strip().ljust(SIZE, '.') for r in g.strip().split("\n")]) for n, w, g in ICONS]
 LOADER_ICONS = 4
 
 def icons_h(out):
     with open(out, "w") as f:
         f.write("/* generated by font.py: icons, drawn by text() for the bytes 0x80.. */\n")
         for i, (name, what, g) in enumerate(ICONS):
-            assert len(g) == ROWS and max(len(r) for r in g) <= 15, name
+            assert len(g) == SIZE and all(len(r) == SIZE for r in g), name
+            across = [any(r[x] == '#' for r in g) for x in range(SIZE)]
+            assert ("#" in g[0] and "#" in g[-1]) or (across[0] and across[-1]), name
             f.write('#define I_%s "\\x%02x"   /* %s */\n' % (name, 0x80 + i, what))
-        f.write("#define ICON_ROWS %d\n" % ROWS)
+        f.write("#define ICON %d   /* every icon is this wide and this high */\n" % SIZE)
         f.write("#ifdef LOADER\n#define N_ICONS %d\n#else\n#define N_ICONS %d\n#endif\n" % (LOADER_ICONS, len(ICONS)))
-        f.write("/* the width, then the rows, bit 0 at the left */\nstatic const unsigned short icons[N_ICONS][1 + ICON_ROWS] = {\n")
+        f.write("/* the rows, bit 0 at the left */\nstatic const unsigned short icons[N_ICONS][ICON] = {\n")
         for i, (name, what, g) in enumerate(ICONS):
             if i == LOADER_ICONS:
                 f.write("#ifndef LOADER\n")
             rows = [sum(1 << x for x in range(len(r)) if r[x] == '#') for r in g]
-            f.write("  {%d,%s},\n" % (max(len(r.rstrip()) for r in g), ",".join("0x%03x" % v for v in rows)))
+            f.write("  {%s},\n" % ",".join("0x%03x" % v for v in rows))
         f.write("#endif\n};\n")
 
 def main(out):
-    # table covers the icons 0x00..0x03, then 0x20..0x60 and 0x7b..0x7f (the
+    # table covers 0x00..0x03 (empty), then 0x20..0x60 and 0x7b..0x7f (the
     # player upper-cases a..z); 5 column bytes per glyph, bit0 = top row
     tab = []
     for c in list(range(4)) + list(range(0x20, 0x61)) + list(range(0x7b, 0x80)):

@@ -126,10 +126,10 @@ in `player.c`; the test is h9-hints.
 - the knob is a solid disc with a nick in its rim: `VOLUME`, and again
   before `PRESS: MUTE`. It does the same everywhere, so its line is shown
   once: with the first panel after power on
-- the joystick is a cross. With an arrow head each side: push it left or
-  right (`SEEK`, `TUNE`); with one above and one below: up or down, which
-  is spelled out, `UP: PREV  DOWN: NEXT` (on the radio `STATION`: up is up
-  the dial); alone it is followed by `PRESS:` or `HOLD:`
+- the joystick is a cross when it is followed by `PRESS:` or `HOLD:`. Two
+  arrows with the stick between them are a push: left or right (`SEEK`,
+  `TUNE`), or up or down, which is spelled out, `UP: PREV  DOWN: NEXT` (on
+  the radio `STATION`: up is up the dial)
 - Back is an arrow that turns back: `BACK`, `NO`, `STOP`, and on Home's
   first row and the loader's screens `HOLD: POWER OFF`
 - the last line has Back at its left and the joystick's press or hold at its right,
@@ -151,7 +151,8 @@ says `PRESS: CHANGE` while it is the selected one. Without the panel the
 radio's screen has, under the frequency, the dial: the band, a tick for
 each saved station and a mark where it is tuned. A track's name is large
 when it fits in three lines. The
-pictures are in `font.py` (one list, 15 rows each); the lines are strings
+pictures are in `font.py` (one list, all of them 11x11; the card on a
+whole-screen message is the same one, three times as large); the lines are strings
 in `player.c` (`HINT_...`) drawn by `hint_strip()` in `toovii.h`. How they
 were read by people who were told nothing: findings/07, "Hints, v28" and
 "Round 6, v29".

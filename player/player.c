@@ -1777,9 +1777,9 @@ static s32 row(u8 *fb, s32 y, const char *s, const struct cols *k, s32 sel, s32 
 		text_cut(fb, x, y + 4, t, col, 1, n);
 	}
 	if (on) {                                   /* the one that is heard: a speaker, for its number */
-		col_icon(fb, COL_X, y + 4, x - COL_X, (u8)I_VOL[0], C_MARK);
+		text(fb, x - COL_W, y + 4, I_VOL, C_MARK, 1, 0);
 	} else if (t != s && (u8)*s >= 0x80) {
-		col_icon(fb, COL_X, y + 4, x - COL_X, (u8)*s, col);
+		text(fb, x - COL_W, y + 4, s, col, 1, 1);
 	} else if (num) {
 		for (; *s == '0' && digit(s[1]); s++)
 			num--;
@@ -1889,13 +1889,13 @@ static void draw_bar(struct ctx *c, u8 *fb, u32 pos, u32 dur, s32 paused, s32 li
 	w = dur ? (s32)((pos / 100) * (W - 8) / (dur / 100 + 1)) : 0;
 	fill(fb, 4, y + 1, W - 8, 2, C_DIM);
 	fill(fb, 4, y + 1, w, 2, C_ACCENT);
-	text(fb, 4, y + 7, paused ? "\x02" : "\x01", C_WHITE, 1, 0);
+	text(fb, COL_X, y + 7, paused ? I_PAUSE : I_PLAY, C_WHITE, 1, 0);
 	e = clock_str(t, pos);
 	if (dur) {
 		e = scat(e, " / ");
 		clock_str(e, dur);
 	}
-	text(fb, 14, y + 7, t, C_WHITE, 1, 0);
+	text(fb, COL_X + COL_W, y + 7, t, C_WHITE, 1, 0);
 	if (c->a_err) {
 		x = W - 4 - text_w("NO SOUND", 1);
 		text(fb, x, y + 7, "NO SOUND", C_ACCENT, 1, 0);
@@ -2977,7 +2977,7 @@ static s32 menu_row(struct ctx *c, u8 *fb, s32 y, struct menu *m, const struct c
 		}
 		text_cut(fb, COL_X + COL_BIG, y + 5, t, sel ? C_WHITE : C_GREY, 2, 12);
 		if (on)
-			col_icon(fb, COL_X, y + 9, COL_BIG, (u8)I_VOL[0], C_MARK);
+			text(fb, COL_X, y + 9, I_VOL, C_MARK, 1, 0);
 	}
 	return M_BIG;
 }
@@ -2987,7 +2987,7 @@ static s32 menu_row(struct ctx *c, u8 *fb, s32 y, struct menu *m, const struct c
 static void draw_menu(struct ctx *c, struct menu *m)
 {
 	u8 *fb = backbuf(c);
-	s32 k, y, y0 = 0, bottom = H - (m->foot || m->foot_r ? 12 : 0) - (m->hint ? hint_h(m->hint) : 0);
+	s32 k, y, y0 = 0, bottom = H - (m->foot || m->foot_r ? 13 : 0) - (m->hint ? hint_h(m->hint) : 0);
 	struct cols cols;
 	list_cols(c, &cols, m->name, m->n, m->nums);
 	fill(fb, 0, 0, W, H, C_BLACK);
@@ -3015,11 +3015,11 @@ static void draw_menu(struct ctx *c, struct menu *m)
 		s32 w = m->foot_r ? text_w(m->foot_r, 1) + 8 : 0;
 		fill(fb, 0, y, W, 1, C_DIM);
 		if (m->foot) {
-			col_icon(fb, COL_X, y + 3, COL_BIG, (u8)I_VOL[0], C_MARK);
-			text_cut(fb, COL_X + COL_BIG, y + 3, m->foot, C_GREY, 1, (W - COL_X - COL_BIG - w) / 6);
+			text(fb, COL_X, y + 4, I_VOL, C_MARK, 1, 0);
+			text_cut(fb, COL_X + COL_BIG, y + 4, m->foot, C_GREY, 1, (W - COL_X - COL_BIG - w) / 6);
 		}
 		if (m->foot_r)
-			text(fb, W - 4 - text_w(m->foot_r, 1), y + 3, m->foot_r, C_GREY, 1, 0);
+			text(fb, W - 4 - text_w(m->foot_r, 1), y + 4, m->foot_r, C_GREY, 1, 0);
 	}
 	if (m->hint)
 		hint_strip(fb, m->hint);
@@ -3182,8 +3182,8 @@ static s32 saver(struct ctx *c)
 			}
 			if (what) {
 				scopy(line, what, 36);  /* two lines of it at most */
-				text(fb, 5 + x, y, c->s_paused ? "\x02" : "\x01", C_MARK, 1, 0);
-				wrap(fb, 15 + x, y, line, C_WHITE, 18, 2);
+				text(fb, 5 + x, y, c->s_paused ? I_PAUSE : I_PLAY, C_MARK, 1, 0);
+				wrap(fb, 5 + COL_W + x, y, line, C_WHITE, 18, 2);
 				y += 24;
 			}
 			if (sleep_str(c, line))
