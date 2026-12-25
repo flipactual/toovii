@@ -166,8 +166,8 @@ Browse screens (the shelf, lists) have no hint lines; the sleep timer's row
 says `Press: Change` while it is the selected one. Without the panel the
 radio's screen has, under the frequency, the dial: the band, a tick for
 each saved station and a mark where it is tuned. The
-pictures are in `font.py` (one list, all of them 11x11; the card on a
-whole-screen message is the same one, three times as large); the lines are strings
+pictures are in `font.py` (one list, all of them 11x11; the card with a
+face on a whole-screen message is `CARD` there, drawn by `draw_card()`); the lines are strings
 in `player.c` (`HINT_...`) drawn by `hint_strip()` in `toovii.h`. How they
 were read by people who were told nothing: findings/07, "Hints, v28" and
 "Round 6, v29".
