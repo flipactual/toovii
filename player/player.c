@@ -3201,8 +3201,7 @@ static const char *const months[] = { "Jan", "Feb", "Mar", "Apr", "May", "Jun",
  * The screen dimmed, with the time (when the clock has been set), what is
  * playing and the sleep timer; it all moves a little every minute. The
  * backlight goes to Divoom's lowest step, for a dark room, so everything is
- * drawn white on black and the time as large as fits: that is as readable
- * as a dim screen gets. Any key brings the screen back; the knob's turn or
+ * drawn white on black and the time in the large size. Any key brings the screen back; the knob's turn or
  * press is returned, to do what the knob does, and nothing else is.
  */
 static s32 saver(struct ctx *c)
@@ -3231,14 +3230,14 @@ static s32 saver(struct ctx *c)
 			now_clock(c, &st);
 			if (clock_ok(&st)) {
 				hhmm(line, &st);
-				text(fb, 4 + x, y + 4, line, C_WHITE, 4, 0);
+				text(fb, 5 + x, y + 4, line, C_WHITE, 2, 0);
 				e = num(line, st.day, 1);
 				*e++ = ' ';
 				e = scat(e, months[st.month - 1]);
 				*e++ = ' ';
 				num(e, st.year, 4);
-				text(fb, 5 + x, y + 43, line, C_WHITE, 1, 0);
-				y += 56;
+				text(fb, 5 + x, y + 26, line, C_WHITE, 1, 0);
+				y += 41;
 			} else if (!what && !c->sleep_end) {
 				/* nothing to say: a mark that the speaker is on */
 				fill(fb, 5 + x, y + 10, 3, 3, C_WHITE);
@@ -3641,16 +3640,16 @@ static void radio_draw(struct ctx *c)
 	WHERE("radio");
 	fill(fb, 0, 0, W, H, C_BLACK);
 	freq_str(t, c->fm_freq);
-	x = text(fb, 4, 29, t, on ? C_WHITE : C_DIM, 4, 0);
-	text(fb, x, 53, "MHz", C_GREY, 1, 0);
+	x = text(fb, 6, 34, t, on ? C_WHITE : C_DIM, 2, 0);
+	text(fb, x + 2, 42, "MHz", C_GREY, 1, 0);
 	for (i = 0; i < 4 && on; i++)
-		fill(fb, W - 30 + i * 6, 14 - i * 2, 4, 4 + i * 2, i < bars ? C_ACCENT : C_SEL);
+		fill(fb, W - 30 + i * 6, 46 - i * 4, 4, 4 + i * 4, i < bars ? C_ACCENT : C_SEL);
 	if (!on)
 		text(fb, 8, 10, "Radio off", C_GREY, 1, 0);
 	else if (kept)
 		text(fb, 8, 10, c->fm_unsaved ? "Saved " I_SD " ?" : "Saved", C_MARK, 1, 0);
 	if (sleep_str(c, t))
-		text(fb, 8, 66, t, C_GREY, 1, 0);
+		text(fb, 8, 60, t, C_GREY, 1, 0);
 	/* the dial: the band, a tick for each saved station, and where it is tuned */
 	fill(fb, 10, 91, 141, 1, C_DIM);
 	for (i = 0; i < c->fm_n; i++)

@@ -245,73 +245,42 @@ static void fill(u8 *fb, s32 x, s32 y, s32 w, s32 h, u16 col)
 	}
 }
 
+static s32 ink(const u16 *g, s32 w, s32 x, s32 y)
+{
+	return x >= 0 && x < w && y >= 0 && y < FONT_ROWS ? g[x] >> y & 1 : 0;
+}
+
 /*
- * The large sizes: each pixel of the next smaller one doubled, but for the
- * pixels that font.h tells to be the other way round.
+ * The 24 px size: every pixel of a glyph (columns g, w of them) becomes 2x2,
+ * by one rule that looks at the 3x3 pixels around it. For each quarter:
+ *
+ *     a b c      e is the pixel, a the way the quarter points. The quarter
+ *     d e f      is e, but turned round (ink to none, none to ink) where e
+ *     g h .      is the corner (b and d are not as e, f and h are) of a
+ *                step in a slope or curve (c or g is as e). Ink that has
+ *                ink at a stays: two strokes touch there.
+ *
+ * So slopes and curves get smooth, and square ends and dots stay square.
  */
-struct fix { const u8 *p; s32 left, right; };   /* bytes left; pixels that are right until the next wrong one */
-static void fix_next(struct fix *f)
+static void glyph2x(u8 *fb, s32 x, s32 y, const u16 *g, s32 w, u16 col)
 {
-	f->right = 0;
-	while (f->left && *f->p == 255)
-		f->right += 255, f->p++, f->left--;
-	if (f->left)
-		f->right += *f->p++, f->left--;
-	else
-		f->right = 1 << 30;
-}
-/* 1 when the pixel this is asked for, the next one in order, is wrong. */
-static s32 fix(struct fix *f)
-{
-	if (f->right--)
-		return 0;
-	fix_next(f);
-	return 1;
-}
-
-/* The glyph number i of font.h, columns g, at sc 2 or 4 (4: digits have a
- * drawing of their own, the rest is size 2 doubled). */
-static void big_glyph(u8 *fb, s32 x, s32 y, s32 i, const u16 *g, u16 col, s32 sc)
-{
-	struct fix b = { big_fix, big_n[i], 0 };
-	s32 k, r, cx, w = font_w[i] * 2;
-	u32 c;
-#ifndef LOADER
-	struct fix h = { huge_fix, 0, 0 };
-	u8 ch = font_ch[i];
-	if (ch == '.')
-		ch = '9' + 2;
-	if (ch >= '0' && ch <= '9' + 2 && sc == 4) {
-		for (k = 0; k < ch - '0'; k++)
-			h.p += huge_n[k];
-		h.left = huge_n[k];
-	}
-	fix_next(&h);
-#endif
-	for (k = 0; k < i; k++)
-		b.p += big_n[k];
-	fix_next(&b);
-	for (cx = 0; cx < w; cx++) {
-		for (c = 0, r = 0; r < FONT_ROWS * 2; r++)
-			c |= (u32)((g[cx / 2] >> (r / 2) & 1) ^ fix(&b)) << r;
-#ifndef LOADER
-		if (sc == 4) {
-			for (k = 0; k < 2; k++)
-				for (r = 0; r < FONT_ROWS * 4; r++)
-					if ((s32)(c >> (r / 2) & 1) ^ fix(&h))
-						fill(fb, x + cx * 2 + k, y + r, 1, 1, col);
-			continue;
+	s32 cx, cy;
+	for (cx = 0; cx < w * 2; cx++)
+		for (cy = 0; cy < FONT_ROWS * 2; cy++) {
+			s32 px = cx / 2, py = cy / 2, dx = cx & 1 ? 1 : -1, dy = cy & 1 ? 1 : -1;
+			s32 e = ink(g, w, px, py);
+			if (!(e && ink(g, w, px + dx, py + dy)) && ink(g, w, px, py + dy) != e && ink(g, w, px + dx, py) != e &&
+			    ink(g, w, px - dx, py) == e && ink(g, w, px, py - dy) == e &&
+			    (ink(g, w, px - dx, py + dy) == e || ink(g, w, px + dx, py - dy) == e))
+				e = !e;
+			if (e)
+				fill(fb, x + cx, y + cy, 1, 1, col);
 		}
-#endif
-		for (r = 0; r < FONT_ROWS * 2; r++)
-			if (c >> r & 1)
-				fill(fb, x + cx, y + r, 1, 1, col);
-	}
 }
 
 /*
- * Draws text in the font of font.h at sc times its size (1, 2 or 4; an icon
- * at any); at most n
+ * Draws text in the font of font.h at sc times its size (1 or 2; an icon at
+ * any); at most n
  * characters when n is not 0. With fb 0 it only measures. Returns the x
  * after it. Every letter has its own width. y is a line two rows under a
  * glyph's top: capitals have their top at y - 1 and stand on y + 7, "g"
@@ -337,8 +306,8 @@ static s32 text(u8 *fb, s32 x, s32 y, const char *s, u16 col, s32 sc, s32 n)
 			w = font_w[i];
 			h = FONT_ROWS;
 		}
-		if (fb && sc > 1 && h != ICON)
-			big_glyph(fb, x, y - 2 * sc, i, g, col, sc);
+		if (fb && sc == 2 && h != ICON)
+			glyph2x(fb, x, y - 2 * sc, g, w, col);
 		else for (cx = 0; fb && cx < w; cx++)
 			for (cy = 0; cy < h; cy++)
 				if (g[cx] & (1 << cy))
