@@ -1,0 +1,581 @@
+#!/usr/bin/env python3
+"""Put shows on a Tiivoo-2 microSD card for the Toovii player.
+
+    toovii-add ~/Movies/"Time Team" ~/Movies/"Some Show"   one folder = one show
+    toovii-add film.mp4                                     a video by itself
+    toovii-add ep*.mp4 --show "Bluey"
+    toovii-add --list
+    toovii-add --install                                    put the player, TOOVII.BIN, on the card
+
+The card ends up as you would lay it out by hand:
+
+    TOOVII.BIN                          the player (the speaker loads it at power-on)
+    VIDEOS/<Show>/<Episode>.tvv         a folder per show
+
+A show's folder on the card has the name of your folder, and each episode the
+name of your file: nothing is renamed, shortened or numbered. (Only the
+characters a card cannot hold in a name, \\ / : * ? " < > |, become "_".)
+Season folders inside a show folder are read too; their videos all go in the
+show's folder. A folder that is itself called "Season 5" or "Specials" takes
+the show's name from its files ("Show - S05E01.mp4"). There is no list file:
+the speaker reads the folders, so you can also rename, move or delete things
+on the card in Finder.
+
+Sound is evened out to a quiet level (--loud keeps it as it is). A video that
+is already on the card is skipped (--again converts it again).
+
+Needs ffmpeg with libmp3lame (brew install ffmpeg).
+
+.TVV layout (little-endian):
+  0    512-byte header (see HEADER below)
+  512  frames: raw 160x128 RGB565 big-endian, 40960 bytes each
+  ...  audio, 512-aligned: CBR MP3, 48 kHz, 128 kbit/s, no bit reservoir,
+       so every frame is 384 bytes, 24 ms, and decodes on its own
+"""
+import argparse
+import os
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import unicodedata
+
+W, H = 160, 128
+FRAME = W * H * 2
+MAGIC = 0x54565631  # "TVV1" read as a little-endian u32
+AFR_BYTES, AFR_US = 384, 24000
+AUDIO_DELAY_MS = 120
+# The speaker cannot reach past 2 GiB in a file (its seek takes a signed
+# number), and the player will not play a video that needs it: about 70
+# minutes at 12 frames a second. A longer one is put on the card in parts.
+# (TOOVII_MAX_BYTES is for the tests.)
+MAX_BYTES = int(os.environ.get("TOOVII_MAX_BYTES", 0x7FF00000))
+# The speaker walks a file's chain of clusters to find a place in it; with
+# small clusters that takes long near the end of a long video.
+MIN_CLUSTER = 16384
+# The player keeps 127 characters of a name, so a part's "(Part n)" must be
+# within them. Where its list has no room for all of a name it cuts the
+# middle, not the "(Part n)"; 5 lines of 25 is what is left whole here.
+NAME_MAX, LIST_CHARS, LIST_LINES = 127, 25, 5
+# magic, w, h, fps_milli, nframes, frame_off, frame_size, audio_off,
+# audio_size, afr_bytes, afr_us, duration_ms, audio_delay_ms, which part this
+# is and of how many (0, 0: a whole video; the player does not read them),
+# 3 reserved, title
+HEADER = struct.Struct("<IHHIIIIIIIIIIHH12x64s")
+EXT = {".tvv", ".mp4", ".m4v", ".mov", ".mkv", ".avi", ".webm", ".mpg", ".mpeg", ".ts", ".wmv", ".flv", ".3gp"}
+QUIET = "loudnorm=I=-24:TP=-3:LRA=11"
+HERE = os.path.dirname(os.path.realpath(__file__))
+PLAYER = os.path.join(HERE, "..", "player", "out", "TOOVII.BIN")
+BIN = "TOOVII.BIN"
+BIN_HDR = struct.Struct("<8I")      # struct bin_hdr in player/toovii.h
+SEASON = re.compile(r"^(season|series|specials?|extras?|s)\s*\d*$", re.I)
+EPISODE = re.compile(r"^(.+?) - S\d+E\d+", re.I)
+
+
+def die(msg):
+    sys.exit("toovii-add: " + msg)
+
+
+def run(cmd):
+    p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if p.returncode:
+        die("%s failed:\n%s" % (cmd[0], p.stderr.decode(errors="replace")[-2000:]))
+    return p.stdout
+
+
+def nat(s):
+    """Sort key: numbers in order, as the player sorts."""
+    return [int(x) if x.isdigit() else x.upper() for x in re.split(r"(\d+)", s)]
+
+
+def card_name(name):
+    """The name as a FAT card can hold it: the same, but for the few
+    characters it cannot store."""
+    name = unicodedata.normalize("NFC", name)
+    name = "".join("_" if c in '\\/:*?"<>|' or ord(c) < 32 else c for c in name)
+    return name.strip().rstrip(". ") or "Untitled"
+
+
+def find_card(arg):
+    if arg:
+        if not os.path.isdir(arg):
+            die("no such folder: " + arg)
+        return arg
+    out = subprocess.run(["mount"], stdout=subprocess.PIPE).stdout.decode()
+    vols = [m.group(1) for m in re.finditer(r" on (/Volumes/.+?) \((msdos|exfat)", out)]
+    if len(vols) == 1:
+        return vols[0]
+    if not vols:
+        die("no microSD card found. Put it in the Mac, or pass --card /Volumes/NAME")
+    die("more than one card: pass --card, one of: " + ", ".join(vols))
+
+
+def videos_in(folder):
+    """Every video under a folder, season folders included."""
+    out = []
+    for root, dirs, files in os.walk(folder):
+        dirs[:] = [d for d in dirs if not d.startswith(".")]
+        out += [os.path.join(root, f) for f in files
+                if os.path.splitext(f)[1].lower() in EXT and not f.startswith(".")]
+    return sorted(out, key=lambda p: nat(os.path.basename(p)))
+
+
+def show_of(path):
+    """The show a file names in "Show - S01E02 - Title", or None."""
+    m = EPISODE.match(os.path.basename(path))
+    return m.group(1).strip() if m else None
+
+
+def plan(items, show):
+    """[(source file, show or None)]"""
+    jobs = []
+    for it in items:
+        if os.path.isdir(it):
+            vids = videos_in(it)
+            if not vids:
+                die("no videos in " + it)
+            name = show or os.path.basename(os.path.normpath(os.path.abspath(it)))
+            for v in vids:
+                s = name
+                if not show and SEASON.match(name):
+                    # a season folder by itself: its files name the show
+                    s = show_of(v)
+                    if not s:
+                        die('"%s" is a season folder and %s does not name its show: pass --show "Name"'
+                            % (name, os.path.basename(v)))
+                jobs.append((v, s))
+        elif os.path.isfile(it):
+            jobs.append((it, show or show_of(it)))
+        else:
+            die("not found: " + it)
+    return jobs
+
+
+def read_header(path):
+    try:
+        hd = HEADER.unpack(open(path, "rb").read(HEADER.size))
+    except (OSError, struct.error):
+        return None
+    return hd if hd[0] == MAGIC and hd[4] else None
+
+
+def library(vdir):
+    """{show: [(episode name, path)]} as the player lists the card."""
+    shows = {}
+    if not os.path.isdir(vdir):
+        return shows
+    for root, dirs, files in os.walk(vdir):
+        dirs[:] = [d for d in dirs if not d.startswith(".")]
+        rel = os.path.relpath(root, vdir)
+        for f in files:
+            if f.startswith(".") or not f.lower().endswith(".tvv"):
+                continue
+            stem = f[:-4]
+            show = stem if rel == "." else rel.split(os.sep)[0]
+            shows.setdefault(show, []).append((stem, os.path.join(root, f)))
+    return shows
+
+
+def fnv1a(data):
+    h = 2166136261
+    for b in data:
+        h = ((h ^ b) * 16777619) & 0xFFFFFFFF
+    return h
+
+
+def bin_version(path):
+    """The version of a TOOVII.BIN, or None when it is not a good one."""
+    try:
+        data = open(path, "rb").read()
+        magic, abi, base, size, total, entry, not_size, version = BIN_HDR.unpack_from(data)
+    except (OSError, struct.error):
+        return None
+    body = data[BIN_HDR.size:]
+    if magic != 0x4E425654 or size != len(body) or size != (~not_size & 0xFFFFFFFF) or fnv1a(body) != total:
+        return None
+    return version
+
+
+def install(card, src, quiet=False):
+    """Copies the player to the card. Returns what happened, in words."""
+    dst = os.path.join(card, BIN)
+    new = bin_version(src) if os.path.exists(src) else None
+    old = bin_version(dst) if os.path.exists(dst) else None
+    if new is None:
+        if quiet:
+            return None if old is not None else (
+                "the card has no %s yet: build it (player/build.sh), then run toovii-add --install" % BIN)
+        die("%s is not there or not a good %s: build it with player/build.sh" % (src, BIN))
+    if quiet and old is not None and old >= new:
+        return None
+    shutil.copyfile(src, dst + ".part")
+    os.replace(dst + ".part", dst)
+    if bin_version(dst) != new:
+        die("%s did not copy to the card intact" % BIN)
+    return "put the player on the card (%s version %d%s)" % (
+        BIN, new, "" if old is None else ", was %d" % old)
+
+
+def mp3_frames(data):
+    """Checks the MP3 is the fixed 384-byte frames the player seeks in."""
+    i = 0
+    if data[:3] == b"ID3":
+        size = (data[6] << 21) | (data[7] << 14) | (data[8] << 7) | data[9]
+        i = 10 + size
+    data = data[i:]
+    n = len(data) // AFR_BYTES
+    for k in range(n):
+        h = data[k * AFR_BYTES:k * AFR_BYTES + 4]
+        # MPEG1 layer III, 128 kbit/s, 48 kHz, no padding
+        if h[0] != 0xFF or (h[1] & 0xFE) != 0xFA or (h[2] & 0xFE) != 0x94:
+            die("MP3 frame %d is not 128 kbit/s 48 kHz CBR (%s)" % (k, h.hex()))
+    return data[:n * AFR_BYTES]
+
+
+def parts_of(nframes, fps_milli, audio_len):
+    """[(first frame, frames)] so that no part is over MAX_BYTES; one part when it fits."""
+    per_frame = FRAME + (audio_len + nframes - 1) // nframes
+    most = (MAX_BYTES - 2048) // per_frame
+    if most < 1:
+        die("TOOVII_MAX_BYTES is too small for one frame")
+    n = (nframes + most - 1) // most
+    size = (nframes + n - 1) // n
+    return [(k * size, min(size, nframes - k * size)) for k in range(n)]
+
+
+def part_name(stem, k, n):
+    """A part's name: the video's, then which part. A name too long for the
+    player to show to its end is cut so that the part's number still is."""
+    if n == 1:
+        return stem
+    tail = " (Part %d)" % (k + 1)
+    while len((stem + tail).encode("utf-16-le")) // 2 > NAME_MAX or not shown_whole(stem.rstrip(". ") + tail):
+        stem = stem[:-1]
+    return stem.rstrip(". ") + tail
+
+
+def shown_whole(name):
+    """True when the player's list shows all of the name (wrap in player.c)."""
+    for _ in range(LIST_LINES):
+        cut = len(name)
+        if cut > LIST_CHARS:
+            cut = LIST_CHARS
+            for i in range(LIST_CHARS, 0, -1):
+                if name[i] == " ":
+                    cut = i
+                    break
+        name = name[cut:].lstrip(" ")
+        if not name:
+            return True
+    return False
+
+
+def parts_there(part1):
+    """True when the video is on the card in parts, all of them. The parts
+    get their names last part first, so a first part means the rest were
+    written; one that says how many there are is checked against that."""
+    try:
+        with open(part1, "rb") as f:
+            hd = HEADER.unpack(f.read(HEADER.size))
+    except (OSError, struct.error):
+        return False
+    if hd[0] != MAGIC:
+        return False
+    k, n = hd[13], hd[14]
+    if not n:
+        return True     # made before parts were counted
+    stem = os.path.basename(part1)[:-len(" (Part 1).tvv")]
+    return k == 1 and all(read_header(os.path.join(os.path.dirname(part1), part_name(stem, i, n) + ".tvv"))
+                          for i in range(n))
+
+
+def cluster_of(card):
+    """The card's cluster size in bytes, or None when it cannot be told."""
+    if os.environ.get("TOOVII_CLUSTER"):        # for the tests
+        return int(os.environ["TOOVII_CLUSTER"])
+    out = subprocess.run(["mount"], stdout=subprocess.PIPE).stdout.decode()
+    real = os.path.realpath(card)
+    for m in re.finditer(r" on (/.+?) \((msdos|exfat)", out):
+        if real == m.group(1) or real.startswith(m.group(1).rstrip("/") + "/"):
+            return os.statvfs(real).f_frsize
+    return None
+
+
+def picture_vf(fit):
+    """The filter that makes a picture the screen's size: filling it, with
+    what does not fit cut off at the sides (or top and bottom) in equal parts;
+    or, with --fit, whole, with black bars."""
+    if fit:
+        return ("scale=%d:%d:force_original_aspect_ratio=decrease:flags=lanczos,"
+                "pad=%d:%d:(ow-iw)/2:(oh-ih)/2:black" % (W, H, W, H))
+    return ("scale=%d:%d:force_original_aspect_ratio=increase:flags=lanczos,"
+            "crop=%d:%d" % (W, H, W, H))
+
+
+def bars_of(src, hd):
+    """The picture inside the black bars of a .tvv made the old way:
+    (x, y, w, h). Looks at frames from all through the video."""
+    nframes, frame_off = hd[4], hd[5]
+    lit_rows, lit_cols = [0] * H, [0] * W
+    with open(src, "rb") as f:
+        for k in range(1, 24):
+            f.seek(frame_off + nframes * k // 24 * FRAME)
+            fr = f.read(FRAME)
+            if len(fr) < FRAME:
+                break
+            for y in range(H):
+                row = fr[y * W * 2:(y + 1) * W * 2]
+                for x in range(0, W):
+                    v = row[2 * x] << 8 | row[2 * x + 1]
+                    # brighter than nearly black in any of red, green, blue
+                    if (v >> 11) > 2 or (v >> 5 & 63) > 5 or (v & 31) > 2:
+                        lit_rows[y] += 1
+                        lit_cols[x] += 1
+    ys = [y for y in range(H) if lit_rows[y] > 20]
+    xs = [x for x in range(W) if lit_cols[x] > 20]
+    if not ys or not xs:
+        return 0, 0, W, H
+    return xs[0], ys[0], xs[-1] - xs[0] + 1, ys[-1] - ys[0] + 1
+
+
+def from_tvv(src, raw, fit):
+    """A video that is already a .tvv, made again to fill the screen: its
+    picture without the bars, enlarged. Softer than converting the video it
+    was made from, which is the better way when that is still there.
+    Returns (fps, its sound)."""
+    hd = read_header(src)
+    if not hd:
+        die("not a video of the player's: " + src)
+    # all of it must be there before anything is made from it: a file cut
+    # short (a copy that stopped) would otherwise become a shorter video,
+    # or one without its sound, with nothing said
+    size = os.path.getsize(src)
+    if size < hd[5] + hd[4] * FRAME or (hd[7] and size < hd[7] + hd[8]):
+        die("cut short (%d bytes, its header says %d): %s" %
+            (size, max(hd[5] + hd[4] * FRAME, hd[7] + hd[8] if hd[7] else 0), src))
+    x, y, w, h = bars_of(src, hd)
+    fps = "%d/1000" % hd[3]
+    p = subprocess.Popen(["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pixel_format", "rgb565be",
+                          "-video_size", "%dx%d" % (W, H), "-framerate", fps, "-i", "-",
+                          "-vf", "crop=%d:%d:%d:%d,%s,format=rgb565be" % (w, h, x, y, picture_vf(fit)),
+                          "-f", "rawvideo", "-pix_fmt", "rgb565be", raw], stdin=subprocess.PIPE)
+    with open(src, "rb") as f:
+        f.seek(hd[5])
+        left = hd[4] * FRAME
+        try:
+            while left:
+                buf = f.read(min(left, 1 << 20))
+                if not buf:
+                    break
+                p.stdin.write(buf)
+                left -= len(buf)
+            p.stdin.close()
+        except (BrokenPipeError, OSError):
+            pass                        # ffmpeg stopped: its exit code says so below
+        if p.wait():
+            die("ffmpeg could not make the picture again: " + src)
+        if left:
+            die("cut short while it was read: " + src)
+        f.seek(hd[7])
+        sound = f.read(hd[8]) if hd[7] else b""
+        if len(sound) != (hd[8] if hd[7] else 0):
+            die("its sound is cut short: " + src)
+    return hd[3] / 1000.0, sound
+
+
+def convert(src, folder, stem, fps, quiet, loose=False, fit=False):
+    """Writes <stem>.tvv, or "<stem> (Part 1).tvv" and so on for a video too
+    long for one file. Returns [(name, frames, ms, bytes of sound)]."""
+    with tempfile.TemporaryDirectory(dir=os.environ.get("TOOVII_TMP")) as tmp:
+        raw = os.path.join(tmp, "v.raw")
+        mp3 = os.path.join(tmp, "a.mp3")
+        audio = b""
+        has_audio = False
+        if src.lower().endswith(".tvv"):
+            fps, audio = from_tvv(src, raw, fit)
+        else:
+            vf = "%s,fps=%s,format=rgb565be" % (picture_vf(fit), fps)
+            run(["ffmpeg", "-v", "error", "-y", "-i", src, "-map", "0:v:0", "-vf", vf,
+                 "-f", "rawvideo", "-pix_fmt", "rgb565be", raw])
+            has_audio = b"audio" in run(["ffprobe", "-v", "error", "-select_streams", "a",
+                                         "-show_entries", "stream=codec_type", "-of", "csv=p=0", src])
+        if has_audio:
+            # quiet, even sound: the speaker is close to you and small
+            run(["ffmpeg", "-v", "error", "-y", "-i", src, "-map", "0:a:0", "-vn"] +
+                (["-af", QUIET] if quiet else []) +
+                ["-ac", "2", "-ar", "48000", "-c:a", "libmp3lame", "-b:a", "128k",
+                 "-reservoir", "0", "-write_xing", "0", "-id3v2_version", "0",
+                 "-f", "mp3", mp3])
+            audio = mp3_frames(open(mp3, "rb").read())
+        total = os.path.getsize(raw) // FRAME
+        if not total:
+            die("no video frames in " + src)
+        fps_milli = int(round(float(fps) * 1000))
+        parts = parts_of(total, fps_milli, len(audio))
+        aframes = len(audio) // AFR_BYTES
+        done = []
+        if len(parts) > 1 and loose:
+            # a video that is no show's: its parts are a show of their own,
+            # so the player goes from one to the next
+            folder = os.path.join(folder, stem)
+            os.makedirs(folder, exist_ok=True)
+        # every part is written under another name and gets its own only
+        # when all are whole, the first part last: a conversion that is
+        # stopped leaves nothing that looks like the video, or like its start
+        for old in os.listdir(folder):
+            if old.startswith(".toovii-") and old.endswith(".part"):
+                os.remove(os.path.join(folder, old))
+        temps = []
+        try:
+            for k, (first, nframes) in enumerate(parts):
+                name = part_name(stem, k, len(parts))
+                dst = os.path.join(folder, name + ".tvv")
+                # the sound of these frames: whole MP3 frames (made with no bit
+                # reservoir, so each stands by itself); the last part takes
+                # whatever sound is left
+                a0 = min(aframes, first * 1000000000 // fps_milli // AFR_US)
+                a1 = aframes if k + 1 == len(parts) else min(aframes, (first + nframes) * 1000000000 // fps_milli // AFR_US)
+                sound = audio[a0 * AFR_BYTES:a1 * AFR_BYTES]
+                duration = max(nframes * 1000000 // fps_milli, len(sound) // AFR_BYTES * AFR_US // 1000)
+                frame_off = 512
+                audio_off = frame_off + nframes * FRAME
+                audio_off = (audio_off + 511) // 512 * 512
+                if audio_off + len(sound) > 0x7FFFFFFF:
+                    die("%s would be over 2 GiB" % name)
+                many = len(parts) > 1
+                hd = HEADER.pack(MAGIC, W, H, fps_milli, nframes, frame_off, FRAME,
+                                 audio_off if sound else 0, len(sound), AFR_BYTES, AFR_US,
+                                 duration, AUDIO_DELAY_MS, k + 1 if many else 0, len(parts) if many else 0,
+                                 name.encode("latin-1", "replace")[:63])
+                part = os.path.join(folder, ".toovii-%d-%d.part" % (os.getpid(), k + 1))
+                temps.append((part, dst))
+                with open(part, "wb") as out:
+                    out.write(hd.ljust(512, b"\0"))
+                    with open(raw, "rb") as r:
+                        r.seek(first * FRAME)
+                        left = nframes * FRAME
+                        while left:
+                            buf = r.read(min(left, 1 << 20))
+                            if not buf:
+                                die("the converted video is shorter than it was")
+                            out.write(buf)
+                            left -= len(buf)
+                    if sound:
+                        out.seek(audio_off)
+                        out.write(sound)
+                done.append((name, nframes, duration, len(sound)))
+            if os.environ.get("TOOVII_STOP_BEFORE_NAMES"):     # for the tests: as if stopped here
+                os._exit(3)
+            # a first part from before would say "all here" while the others
+            # are being replaced: it goes first
+            if len(parts) > 1 and os.path.exists(temps[0][1]):
+                os.remove(temps[0][1])
+            for part, dst in reversed(temps):
+                os.replace(part, dst)
+        finally:
+            for part, dst in temps:
+                if os.path.exists(part):
+                    os.remove(part)
+        return done
+
+
+def show_library(card):
+    shows = library(os.path.join(card, "VIDEOS"))
+    n = sum(len(e) for e in shows.values())
+    v = bin_version(os.path.join(card, BIN))
+    print("\n%s: %d video%s in %d show%s; %s" % (
+        card, n, "" if n == 1 else "s", len(shows), "" if len(shows) == 1 else "s",
+        "player version %d" % v if v is not None else "NO PLAYER (%s): run toovii-add --install" % BIN))
+    for show in sorted(shows, key=nat):
+        print("  %s" % show)
+        for stem, path in sorted(shows[show], key=lambda e: nat(e[0])):
+            hd = read_header(path)
+            print("      %s%s" % (stem, "" if hd else "   (not a video the player can read)"))
+    old = [f for f in os.listdir(os.path.join(card, "VIDEOS")) if re.match(r"V\d{4}\.TVV$", f, re.I)] \
+        if os.path.isdir(os.path.join(card, "VIDEOS")) else []
+    if old:
+        print("\n%d videos here are from the old layout (V0001.TVV and so on, with LIBRARY.TXT)."
+              "\nThe player shows each as a show named after its file. Delete them, or move each"
+              "\ninto a show's folder under the name you want." % len(old))
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Put shows on a Tiivoo-2 card for the Toovii player.")
+    ap.add_argument("items", nargs="*", help="show folders, or video files (anything ffmpeg reads)")
+    ap.add_argument("--card", help="the card's folder, such as /Volumes/TIIVOO (found by itself if only one card is in)")
+    ap.add_argument("--show", help="the show these go in (default: the folder's name, or the file's \"Show - S01E02\")")
+    ap.add_argument("--fps", default="12", help="frames per second on the speaker (default 12)")
+    ap.add_argument("--loud", action="store_true", help="keep the sound as loud as the source")
+    ap.add_argument("--fit", action="store_true",
+                    help="show the whole picture, with black bars (default: fill the screen, cutting off what does not fit)")
+    ap.add_argument("--again", action="store_true", help="convert videos that are already on the card")
+    ap.add_argument("--list", action="store_true", help="show what is on the card")
+    ap.add_argument("--install", nargs="?", const=PLAYER, metavar="TOOVII.BIN",
+                    help="put the player on the card (default: the one player/build.sh made)")
+    a = ap.parse_args()
+    if not a.items and not a.list and not a.install:
+        ap.print_help()
+        return
+    jobs = plan(a.items, a.show)
+    if jobs:
+        for tool in ("ffmpeg", "ffprobe"):
+            if not shutil.which(tool):
+                die("needs %s: brew install ffmpeg" % tool)
+    card = find_card(a.card)
+    vdir = os.path.join(card, "VIDEOS")
+    cl = cluster_of(card) if jobs else None
+    if cl and cl < MIN_CLUSTER:
+        print("note: this card has %d KB clusters. The speaker finds its place in a video by walking\n"
+              "      the card's table, and with clusters under 16 KB that may take so long near the end\n"
+              "      of a long video that it restarts. Erasing the card with 16 KB clusters or larger\n"
+              "      avoids it (in Terminal: newfs_msdos -F 32 -c 32 on the card's disk)." % (cl // 1024),
+              flush=True)
+    if a.install:
+        print(install(card, a.install))
+    elif jobs:
+        note = install(card, PLAYER, quiet=True)
+        if note:
+            print(note)
+    for src, show in jobs:
+        stem = card_name(os.path.splitext(os.path.basename(src))[0])
+        folder = os.path.join(vdir, card_name(show)) if show else vdir
+        dst = os.path.join(folder, stem + ".tvv")
+        where = "%s/%s" % (card_name(show), stem) if show else stem
+        part1 = os.path.join(folder if show else os.path.join(folder, stem), part_name(stem, 0, 2) + ".tvv")
+        pdir = os.path.dirname(part1)
+        if not a.again and (read_header(dst) or parts_there(part1)):
+            print("already there: %s" % where, flush=True)
+            continue
+        os.makedirs(folder, exist_ok=True)
+        print("converting %s ..." % src, flush=True)
+        made = convert(src, folder, stem, a.fps, not a.loud, loose=not show, fit=a.fit)
+        if len(made) > 1:
+            print("too long for one file on the speaker (2 GiB): in %d parts" % len(made), flush=True)
+            if os.path.exists(dst):
+                os.remove(dst)      # the whole of it, from before: the player would not play it
+        elif os.path.exists(part1):
+            # it was in parts before (another --fps): they are not this video any more
+            k = 0
+            while os.path.exists(os.path.join(pdir, part_name(stem, k, 2) + ".tvv")):
+                os.remove(os.path.join(pdir, part_name(stem, k, 2) + ".tvv"))
+                k += 1
+        for name, n, dur, asize in made:
+            # macOS writes a "._name" beside files on FAT cards; the player
+            # skips them, and they are clutter
+            junk = os.path.join(pdir if len(made) > 1 else folder, "._" + name + ".tvv")
+            if os.path.exists(junk):
+                os.remove(junk)
+            print("added %s: %d frames, %d:%02d%s" % (
+                "%s/%s" % (card_name(show) if show else stem, name) if show or len(made) > 1 else name,
+                n, dur // 60000, dur // 1000 % 60,
+                "" if asize else ", no sound"), flush=True)
+    if a.list or jobs:
+        show_library(card)
+    if jobs or a.install:
+        print("\nEject the card in Finder before taking it out.")
+
+
+if __name__ == "__main__":
+    main()
