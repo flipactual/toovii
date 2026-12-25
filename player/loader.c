@@ -201,8 +201,8 @@ void loader_main(void *arg)
 		r = load(&h);
 		if (r > 0 && held) {
 			/* which kind of reset it was, for whoever is asked about it */
-			say(0, "STOPPED", "THE PLAYER CRASHED", held == 8 ? "CODE W" : held == 20 ? "CODE E" : "CODE A",
-			    "\t" I_JOY " PRESS: TRY AGAIN\n" I_BACK " HOLD: POWER OFF");
+			say(0, "Stopped", "The player crashed", held == 8 ? "Code W" : held == 20 ? "Code E" : "Code A",
+			    "\t" I_JOY " Press: Try again\n" I_BACK " Hold: Power off");
 			/* a key within two minutes, or off: the battery is not
 			 * spent on this screen */
 			for (i = 0, r = 0; i < 600 && !r; i++) {
@@ -225,7 +225,7 @@ void loader_main(void *arg)
 			run(arg);       /* does not come back */
 		}
 		if (r < 0) {
-			say(I_SD, "BAD FILE", "COPY TOOVII.BIN AGAIN", 0, I_BACK " HOLD: POWER OFF");
+			say(I_SD, "Bad file", "Copy TOOVII.BIN again", 0, I_BACK " Hold: Power off");
 			shown = -1;
 			/* until that card is taken out */
 			do {
@@ -240,7 +240,7 @@ void loader_main(void *arg)
 		}
 		/* the card can take a moment to mount after power-on */
 		if (shown != 1 && (shown || timer_get_ms() - t0 > 2500)) {
-			say(I_SD, "INSERT CARD", "WITH TOOVII.BIN ON IT", 0, I_BACK " HOLD: POWER OFF");
+			say(I_SD, "Insert card", "With TOOVII.BIN on it", 0, I_BACK " Hold: Power off");
 			shown = 1;
 		}
 		if (idle(&k, bl, 50) == 1 && timer_get_ms() - t0 > 5000)

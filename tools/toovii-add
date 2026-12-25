@@ -55,9 +55,9 @@ MAX_BYTES = int(os.environ.get("TOOVII_MAX_BYTES", 0x7FF00000))
 # The speaker walks a file's chain of clusters to find a place in it; with
 # small clusters that takes long near the end of a long video.
 MIN_CLUSTER = 16384
-# The player keeps 127 characters of a name, and its list shows the chosen
-# one on up to 5 lines of 25, broken at spaces: a part's "(Part n)" must be
-# in what is shown.
+# The player keeps 127 characters of a name, so a part's "(Part n)" must be
+# within them. Where its list has no room for all of a name it cuts the
+# middle, not the "(Part n)"; 5 lines of 25 is what is left whole here.
 NAME_MAX, LIST_CHARS, LIST_LINES = 127, 25, 5
 # magic, w, h, fps_milli, nframes, frame_off, frame_size, audio_off,
 # audio_size, afr_bytes, afr_us, duration_ms, audio_delay_ms, which part this

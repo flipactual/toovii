@@ -27,16 +27,16 @@ TOOVIIFM.TXT                    saved radio stations; the speaker writes it
 There is no list file. The shows are the folders in `VIDEOS`, in
 alphabetical order, and a show's episodes are the `.tvv` files in its folder
 (season folders inside it are read too), sorted by name with numbers in
-order. The speaker shows the names as they are, in capitals; in the list a
+order. The speaker shows the names as they are; in the list a
 leading "Show - " is left off. Rename, move or delete things in Finder and
 the speaker follows.
 
-Without `TOOVII.BIN` the speaker shows the card's icon and "INSERT CARD /
-WITH TOOVII.BIN ON IT" and waits.
+Without `TOOVII.BIN` the speaker shows the card's icon and "Insert card /
+With TOOVII.BIN on it" and waits.
 
 Music is copied in Finder: MP3 for certain; WMA, WAV and AAC should play;
 FLAC, APE, M4A, AMR and DTS are tried (findings/07). Files loose in `MUSIC`
-show as the album "TRACKS".
+show as the album "Tracks".
 
 ## Adding videos (Mac)
 
@@ -69,7 +69,7 @@ screen). It has no exceptions.
 
 | Control | What it does, on every screen |
 | --- | --- |
-| Knob, turned | Volume. Also on notices, on "REMOVE?" and on the screensaver (where it wakes the screen too). One exception to "what is turned is taken": a turn up while the radio is silent (it is starting, or a scan runs) is dropped, since it cannot be heard. |
+| Knob, turned | Volume. Also on notices, on "Delete?" and on the screensaver (where it wakes the screen too). One exception to "what is turned is taken": a turn up while the radio is silent (it is starting, or a scan runs) is dropped, since it cannot be heard. |
 | Knob, pressed | Mute / unmute (a turn also unmutes). Held, the same. |
 | Back (the other button), short | Back one level. At Home: nothing. Closes a notice, answers no to a question, stops a scan. It is the only way back. Pressed twice or three times quickly: two or three levels. |
 | Back, held | Power off. |
@@ -85,7 +85,7 @@ What "seek", "item" and "play / pause" are on each playing screen:
 | --- | --- | --- | --- | --- |
 | Video | back / forward 10 s, repeating while held | previous / next episode | pause / resume | |
 | Music track | back / forward about 9 s, repeating while held | previous / next track | pause / resume | |
-| Radio | tune down / up 0.1 MHz | up: the next saved station up the dial; down: the next one down | radio off / on | saved station: "REMOVE?"; any other: "SAVE?" |
+| Radio | tune down / up 0.1 MHz | up: the next saved station up the dial; down: the next one down | radio off / on | saved station: "Delete?"; any other: "Save?" |
 | Sleep sound | nothing | previous / next sound (it starts) | stop / start | |
 
 The screens, and where Back leads:
@@ -93,7 +93,7 @@ The screens, and where Back leads:
 ```
 Home ─ Videos ─ shelf ─ (a show's) episodes ─ video
      ─ Music ─ albums ─ tracks ─ track
-     ─ Radio ─ list (stations, TUNE, SCAN) ─ station
+     ─ Radio ─ list (stations, Tune, Scan) ─ station
      ─ Sleep sounds ─ list (timer, sounds) ─ sound
 ```
 
@@ -110,6 +110,8 @@ one press.
 No titles, no counts ("3/12", "10 EPISODES"; a finished scan says how many
 it found, once). Lines along the bottom say what the controls do, the way
 game consoles do: a picture of the control in white, then words in grey.
+What to do with the control is white too ("Press", "Hold", "Up"), what it
+does grey: `Press: Pause` in the code, drawn without the colon.
 
 They are not there all the time (v30). On a playing screen (a track, the
 radio, a sleep sound) they come for 4 s when the screen is entered and
@@ -118,20 +120,20 @@ screen; the screen is laid out without them and nothing on it moves when
 they come. A video has them only while it is paused, over the picture just
 above its bar, for 4 s after the key; a video that plays never has them.
 Home's first row says what the Back button does there for those 4 s and
-is the date otherwise. Screens that are a question or an error (REMOVE?,
-SAVE?, STOPPED, INSERT CARD, NO RADIO, LIST FULL, the timer's warning)
+is the date otherwise. Screens that are a question or an error ("Delete?",
+"Save?", "Stopped", "Insert card", "No radio", "List full", the timer's warning)
 keep their line or two: there it is the point. `hint_touch()`, `hints()`
 in `player.c`; the test is h9-hints.
 
-- the knob is a solid disc with a nick in its rim: `VOLUME`, and again
-  before `PRESS: MUTE`. It does the same everywhere, so its line is shown
+- the knob is a solid disc with a nick in its rim: `Volume`, and again
+  before `Press: Mute`. It does the same everywhere, so its line is shown
   once: with the first panel after power on
-- the joystick is a cross when it is followed by `PRESS:` or `HOLD:`. Two
-  arrows with the stick between them are a push: left or right (`SEEK`,
-  `TUNE`), or up or down, which is spelled out, `UP: PREV  DOWN: NEXT` (on
-  the radio `STATION`: up is up the dial)
-- Back is an arrow that turns back: `BACK`, `NO`, `STOP`, and on Home's
-  first row and the loader's screens `HOLD: POWER OFF`
+- the joystick is a cross when it is followed by `Press:` or `Hold:`. Two
+  arrows with the stick between them are a push: left or right (`Seek`,
+  `Tune`), or up or down, which is spelled out, `Up: Prev  Down: Next` (on
+  the radio `Station`: up is up the dial)
+- Back is an arrow that turns back: `Back`, `No`, `Stop`, and on Home's
+  first row and the loader's screens `Hold: Power off`
 - the last line has Back at its left and the joystick's press or hold at its right,
   as the two controls are under the screen (the knob, the Back button, the
   joystick, from left to right)
@@ -143,14 +145,24 @@ place of its number), the sleep timer's moon, and the pictures of the hint
 lines, whose right-hand side is a second column. "01 Name", "1. Name",
 "1-02 Name" and "S05E03 - Name" are taken apart when most of the list's
 names start with a number; the column is wider, for the whole list, where
-the numbers are. Home's large rows have a column a little narrower. Sizes:
+the numbers are. Sizes:
 `COL_...` in `toovii.h`, `list_cols()` and `row()` in `player.c`.
 
+The letters (v33) are Old Wake by Antimagic, CC0
+(https://antimagic-software.itch.io/old-wake), 12 px high, small letters
+and accents too, each as wide as it is. `fonts/` has the Playdate font file
+as it comes and `font.py` makes `font.h` from it; `FONT=other.fnt sh
+build.sh` builds with another one. So nothing is laid out in characters:
+`text()` with no picture to draw in measures, `fits()`, `wrapx()` and
+`text_cut()` take pixels. A name that is cut keeps a "(Part 2)" at its end.
+The loader has only the characters of its own messages, which `font.py`
+reads from `loader.c`.
+
 Browse screens (the shelf, lists) have no hint lines; the sleep timer's row
-says `PRESS: CHANGE` while it is the selected one. Without the panel the
+says `Press: Change` while it is the selected one. Without the panel the
 radio's screen has, under the frequency, the dial: the band, a tick for
 each saved station and a mark where it is tuned. A track's name is large
-when it fits in three lines. The
+when it fits (three lines; two under a title of two). The
 pictures are in `font.py` (one list, all of them 11x11; the card on a
 whole-screen message is the same one, three times as large); the lines are strings
 in `player.c` (`HINT_...`) drawn by `hint_strip()` in `toovii.h`. How they
@@ -159,15 +171,15 @@ were read by people who were told nothing: findings/07, "Hints, v28" and
 
 In the sleep timer's last minute a key only keeps the speaker on, so the
 screen behind is not shown as if it could be used: the warning is the whole
-screen (`POWER OFF IN 45 S`, `ANY BUTTON: STAY ON`, `(NOTHING ELSE
-HAPPENS)`, and that the knob is still the volume). Over a video that plays
+screen (`Power off in 45 s`, `Any button: Stay on`, `(Nothing else
+happens)`, and that the knob is still the volume). Over a video that plays
 it is two lines at the top and the video goes on.
 
 Status marks: play / pause by the time, a moon for the sleep timer, a
 speaker with the level for the volume (struck out: mute) and, in orange, on
 the row or line of what is heard now; the microSD card wherever a message
-is about the card. The radio says SAVED and RADIO OFF in words, a sleep
-sound PLAYING and STOPPED. A crash says `CODE A` (or W, E: the kind of
+is about the card. The radio says "Saved" and "Radio off" in words, a sleep
+sound "Playing" and "Stopped". A crash says `Code A` (or W, E: the kind of
 reset).
 
 The volume shows as an icon and the level for a moment after the knob
@@ -175,8 +187,8 @@ moves; mute as its icon for as long as it lasts. The bar of a video or a
 track shows play/pause and the time; it appears for a moment after any
 control and stays while paused, with the strip under it.
 
-The radio's list is its saved stations, then TUNE (the radio at the
-frequency it was last on, to tune by hand) and SCAN. Opening the list does
+The radio's list is its saved stations, then Tune (the radio at the
+frequency it was last on, to tune by hand) and Scan. Opening the list does
 not switch the radio on: what plays goes on until a row is pressed. A scan
 that Back stops, or that finds nothing, leaves the stations and the radio
 as they were before it.
@@ -205,7 +217,7 @@ it switches off, also during a video.
 After two minutes without a key, outside a video, the screen dims and shows
 the time; the knob still works there, any other key only wakes the screen.
 
-If the screen says STOPPED / THE PLAYER CRASHED, the speaker restarted
+If the screen says "Stopped / The player crashed", the speaker restarted
 because of a fault and is waiting: press the joystick to try again, or hold
 Back to switch off (it also switches off by itself after two
 minutes). This can also show once, right after the loader was flashed.
@@ -247,6 +259,6 @@ The card folder needs the real `TOOVII.BIN` (the loader checks it) and a
 `HOST_RTC`, `HOST_READ_ONLY`, `HOST_WAV_DUMP`, `HOST_MP3_DUMP`, `HOST_VIDEO_DUMP`, `HOST_W_KEEPS`,
 `HOST_ONE_SCAN`, `HOST_ONE_DHEAP`, `HOST_LINEIN_FAILS`, `HOST_RESET`. The script lists keys, screenshots, card out/in and the end
 time; see `player/host/host.c`. The log names each screen as it comes
-(`screen shelf`, `screen REMOVE?`) and each thing the knob does (`knob
+(`screen shelf`, `screen DELETE?`) and each thing the knob does (`knob
 mute=0 level=3`); `player-test/walk.py` uses those to check the control
 scheme on every screen.

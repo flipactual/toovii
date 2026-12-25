@@ -121,7 +121,7 @@ struct menu {
 	const char *foot_r;                         /* at the right of that line */
 	const char *note;                           /* under the first row while it is the selected one */
 	const char *hint;                           /* the hint strip: icons for what the keys do */
-	u8 big;                                     /* four large rows */
+	u8 big;                                     /* four high rows */
 	u8 nums;                                    /* the names may start with a number: a column of its own */
 	u8 plain;                                   /* the title is a hint or the date: grey, one line */
 };
@@ -277,36 +277,49 @@ static void zero(void *p, u32 n)
 #ifdef HOST
 int printf(const char *, ...);
 static const char *host_where;
+/* a message's: in capitals */
+static void host_message(const char *s)
+{
+	if (host_where != s) {
+		host_where = s;
+		printf("screen ");
+		for (; *s; s++)
+			printf("%c", *s >= 'a' && *s <= 'z' ? *s - 32 : *s);
+		printf("\n");
+	}
+}
 #define WHERE(n) do { const char *w_ = (n); if (host_where != w_) { host_where = w_; printf("screen %s\n", w_); } } while (0)
 #else
 #define WHERE(n) do { } while (0)
+#define host_message(s) do { } while (0)
 #endif
 
 /*
  * What the hint strip (the last rows of a screen) says. One scheme for all
  * screens, the table in README.md; only what a screen does not show by
- * itself is put there. A control, then what it does.
+ * itself is put there. A control, then what it does: "Press: Pause" is drawn
+ * as "Press" in white and "Pause" in grey (hint_run in toovii.h).
  */
 /* What the controls do, for hint_strip (toovii.h): the joystick, the way to
  * push it (none: press it), a word; Back at the left of the last line. */
-#define H_BACK I_BACK " BACK"
-#define H_PRESS(what) "\t" I_JOY " PRESS: " what
-#define H_KNOB I_KNOB " VOLUME\t" I_KNOB " PRESS: MUTE\n"
+#define H_BACK I_BACK " Back"
+#define H_PRESS(what) "\t" I_JOY " Press: " what
+#define H_KNOB I_KNOB " Volume  Press: Mute\n"
 /* up is the one before, down the next, as in the lists: in words, which
  * readers of the screen at its real size got right where arrow heads on
  * the joystick's picture were too small to tell apart (findings/07) */
-#define H_STEP I_UD " UP: PREV  DOWN: NEXT\n"
-#define HINT_VIDEO(press) I_LR " SEEK\n" H_STEP H_BACK H_PRESS(press)
-#define HINT_TRACK(press) I_LR " SEEK\n" H_STEP H_BACK H_PRESS(press)
+#define H_STEP I_UD " Up: Prev  Down: Next\n"
+#define HINT_VIDEO(press) I_LR " Seek\n" H_STEP H_BACK H_PRESS(press)
+#define HINT_TRACK(press) I_LR " Seek\n" H_STEP H_BACK H_PRESS(press)
 #define HINT_SOUND(press) H_STEP H_BACK H_PRESS(press)
 /* the radio: up is the station above on the dial, down the one below */
-#define H_RADIO I_LR " TUNE\t" I_UD " STATION\n"
-#define HINT_RADIO(hold) H_RADIO I_JOY " PRESS: RADIO OFF\n" H_BACK "\t" I_JOY " HOLD: " hold
-#define HINT_RADIO_FULL H_RADIO I_JOY " PRESS: RADIO OFF\n" H_BACK
-#define HINT_RADIO_OFF H_BACK H_PRESS("RADIO ON")
-#define HINT_OFF I_BACK " HOLD: POWER OFF"
+#define H_RADIO I_LR " Tune\t" I_UD " Station\n"
+#define HINT_RADIO(hold) H_RADIO I_JOY " Press: Radio off\n" H_BACK "\t" I_JOY " Hold: " hold
+#define HINT_RADIO_FULL H_RADIO I_JOY " Press: Radio off\n" H_BACK
+#define HINT_RADIO_OFF I_JOY " Press: Radio on\n" H_BACK
+#define HINT_OFF I_BACK " Hold: Power off"
 #define HINT_CLOSE H_BACK
-#define HINT_ASK I_BACK " NO" H_PRESS("YES")
+#define HINT_ASK I_BACK " No" H_PRESS("Yes")
 
 static void lcd_wait(struct ctx *c)
 {
@@ -361,20 +374,20 @@ static void show(struct ctx *c)
 		 * could be used: the warning is the whole screen. Over a video
 		 * that plays it is two lines, and the video goes on under it. */
 		char t[28], *e;
-		e = scat(t, I_MOON " POWER OFF IN ");
+		e = scat(t, I_MOON " Power off in ");
 		e = num(e, (u32)w, 1);
-		scat(e, " S");
+		scat(e, " s");
 		if (c->vf) {
-			fill(c->fb, 0, 0, W, 30, C_BLACK);
-			fill(c->fb, 0, 29, W, 1, C_MARK);
+			fill(c->fb, 0, 0, W, 33, C_BLACK);
+			fill(c->fb, 0, 32, W, 1, C_MARK);
 			center(c->fb, 5, t, C_WHITE, 1);
-			center(c->fb, 17, "ANY BUTTON: STAY ON", C_MARK, 1);
+			center(c->fb, 20, "Any button: Stay on", C_MARK, 1);
 		} else {
 			fill(c->fb, 0, 0, W, H, C_BLACK);
 			center(c->fb, 30, t, C_WHITE, 1);
-			center(c->fb, 58, "ANY BUTTON: STAY ON", C_MARK, 1);
-			center(c->fb, 72, "(NOTHING ELSE HAPPENS)", C_GREY, 1);
-			center(c->fb, 100, I_KNOB " KNOB: VOLUME, AS EVER", C_GREY, 1);
+			center(c->fb, 58, "Any button: Stay on", C_MARK, 1);
+			center(c->fb, 73, "(Nothing else happens)", C_GREY, 1);
+			center(c->fb, 100, I_KNOB " Volume, as ever", C_GREY, 1);
 		}
 	}
 #ifdef HOST
@@ -386,39 +399,83 @@ static void show(struct ctx *c)
 	c->dma = 1;
 }
 
-/*
- * Draws s in lines of at most n characters, 10 px apart, broken at spaces,
- * at most max lines. Returns the number of lines; with fb 0 it only counts.
- */
-static s32 wrapx(u8 *fb, s32 x, s32 y, const char *s, u16 col, s32 n, s32 max, s32 sc)
+/* How many characters of s fit in w pixels; all of them when it returns slen(s). */
+static s32 fits(const char *s, s32 w, s32 sc)
 {
-	s32 lines = 0;
+	s32 n = 0;
+	while (s[n] && text(0, 0, 0, s, 0, sc, n + 1) - sc <= w)
+		n++;
+	return n;
+}
+
+/* A name on one line at most w wide. One that is wider ends in "...", or has
+ * it before a "(Part 2)" at its end, which tells it from the others. */
+static void text_cut(u8 *fb, s32 x, s32 y, const char *s, u16 col, s32 sc, s32 w)
+{
+	const char *tail = "";
+	s32 n = (s32)slen(s), i = n;
+	if (text_w(s, sc) > w) {
+		if (n && s[n - 1] == ')') {
+			while (i > 0 && s[i] != '(')
+				i--;
+			if (i > 1 && text_w(s + i - 1, sc) < w / 2)
+				tail = s + i - 1;
+		}
+		n = fits(s, w - text(0, 0, 0, "\x7f", 0, sc, 0) - (*tail ? text_w(tail, sc) : 0), sc);
+		while (n > 1 && s[n - 1] == ' ')
+			n--;
+		x = text(fb, x, y, s, col, sc, n);
+		x = text(fb, x, y, "\x7f", col, sc, 0);
+		s = tail;
+	}
+	text(fb, x, y, s, col, sc, 0);
+}
+
+/*
+ * Draws s in lines at most w wide, LINE apart, broken at spaces, at most max
+ * lines. Returns the number of lines; with fb 0 it only counts, and a word
+ * that is wider than a line counts as too many.
+ */
+#define LINE 13
+static s32 wrapx(u8 *fb, s32 x, s32 y, const char *s, u16 col, s32 w, s32 max, s32 sc)
+{
+	s32 lines = 0, broken = 0;
 	while (*s && lines < max) {
-		s32 cut = (s32)slen(s), i;
-		if (cut > n) {
-			cut = n;
-			for (i = n; i > 0; i--)
-				if (s[i] == ' ') {
-					cut = i;
-					break;
-				}
+		s32 cut = fits(s, w, sc), i;
+		if (s[cut]) {
+			for (i = cut; i > 0 && s[i] != ' '; i--)
+				;
+			if (i)
+				cut = i;
+			else
+				broken = 1;
+			if (!cut)
+				cut = 1;
 		}
 		if (fb) {
 			/* the last line allowed, with more to come: it ends in "..." */
 			if (lines + 1 == max && s[cut])
-				text_cut(fb, x, y + lines * 10 * sc, s, col, sc, n);
+				text_cut(fb, x, y + lines * LINE * sc, s, col, sc, w);
 			else
-				text(fb, x, y + lines * 10 * sc, s, col, sc, cut);
+				text(fb, x, y + lines * LINE * sc, s, col, sc, cut);
 		}
 		lines++;
 		s += cut;
 		while (*s == ' ')
 			s++;
 	}
-	return lines;
+	return broken && sc > 1 ? max : lines;
 }
 
-#define wrap(fb, x, y, s, col, n, max) wrapx(fb, x, y, s, col, n, max, 1)
+#define wrap(fb, x, y, s, col, w, max) wrapx(fb, x, y, s, col, w, max, 1)
+/* The title over a list: one line or two, clear of the corner at its right
+ * (the volume, for a moment); one that fits the screen's width stays on one
+ * line all the same. Returns where its line goes. */
+#define TITLE_W 114
+static s32 title(u8 *fb, const char *s)
+{
+	return wrap(fb, 4, 3, s, C_ACCENT, text_w(s, 1) <= W - 8 ? W - 8 : TITLE_W, 2) > 1 ? 1 + 2 * LINE : 1 + LINE;
+}
 
 /*
  * The controls of a playing screen are not there all the time: they come
@@ -487,7 +544,7 @@ static s32 hints(struct ctx *c, u8 *fb, const char *hint, s32 lift, s32 due)
 
 static void message4(struct ctx *c, const char *icon, const char *big, const char *l1, const char *l2, const char *hint)
 {
-	WHERE(big ? big : "(icon)");
+	host_message(big ? big : "(icon)");
 	panel(backbuf(c), icon, big, l1, l2, hint);
 	show(c);
 }
@@ -1238,27 +1295,16 @@ static void lib_free(struct ctx *c)
 
 /*
  * One character of a name as the font can draw it. Names are never changed
- * beyond this: small letters become capitals, a few characters become the
- * ASCII one they look like, and anything else becomes '?'.
+ * beyond this: a few characters become the ones they look like, and what the
+ * font lacks becomes '?'. The font's own are ASCII and Latin-1's letters and
+ * signs; 0x80..0x9F is where the icons are.
  */
 static u8 glyph(u32 u)
 {
-	/* U+00C0..U+00DF, and with 32 more the small ones */
-	static const char latin[] = "AAAAAAACEEEEIIIIDNOOOOOXOUUUUYTS";
 	if (u >= 0xFF01 && u <= 0xFF5E)
 		u -= 0xFEE0;                    /* full-width forms */
-	if (u >= 'a' && u <= 'z')
-		u -= 32;
-	if (u >= 32 && u < 127)
+	if ((u >= 32 && u < 127) || (u > 0xA0 && u <= 0xFF && u != 0xAD))
 		return (u8)u;
-	if (u == 0xF7)
-		return '/';
-	if (u == 0xFF)
-		return 'Y';
-	if (u >= 0xE0 && u <= 0xFE)
-		u -= 32;
-	if (u >= 0xC0 && u <= 0xDF)
-		return latin[u - 0xC0];
 	if (u == 0x2018 || u == 0x2019 || u == 0x2032)
 		return '\'';
 	if (u == 0x201C || u == 0x201D || u == 0x2033)
@@ -1266,10 +1312,23 @@ static u8 glyph(u32 u)
 	if (u >= 0x2010 && u <= 0x2015)
 		return '-';
 	if (u == 0x2026)
-		return '.';
+		return 0x7F;
 	if (u == 0xA0)
 		return ' ';
 	return '?';
+}
+
+/* A character for comparing: as a capital, without its accent. */
+static s32 plain(char ch)
+{
+	/* U+00C0..U+00DF, and with 32 more the small ones */
+	static const char latin[] = "AAAAAAACEEEEIIIIDNOOOOOXOUUUUYTS";
+	u8 u = (u8)ch;
+	if (u >= 'a' && u <= 'z')
+		return u - 32;
+	if (u == 0xFF)
+		return 'Y';
+	return u >= 0xC0 ? latin[u & 31] : u;
 }
 
 /*
@@ -1304,7 +1363,7 @@ static const u8 *name_in(const u8 *p, char *out)
 
 static s32 same(const char *a, const char *b)
 {
-	while (*a && *a == *b)
+	while (*a && plain(*a) == plain(*b))
 		a++, b++;
 	return *a == *b;
 }
@@ -1334,8 +1393,8 @@ static s32 natcmp(const char *a, const char *b)
 				return d;
 			continue;
 		}
-		if (*a != *b)
-			return (s32)(u8)*a - (s32)(u8)*b;
+		if (plain(*a) != plain(*b))
+			return plain(*a) - plain(*b);
 		if (!*a)
 			return 0;
 		a++, b++;
@@ -1397,8 +1456,8 @@ static void lib_add(struct ctx *c, u32 num)
 		;
 	if (i > 0) {
 		for (type = NEXTS - 1; type > 0; type--)
-			if (name[i + 1] == exts[type].ext[0] && name[i + 2] == exts[type].ext[1] &&
-			    name[i + 3] == exts[type].ext[2])
+			if (plain(name[i + 1]) == exts[type].ext[0] && plain(name[i + 2]) == exts[type].ext[1] &&
+			    plain(name[i + 3]) == exts[type].ext[2])
 				break;
 		name[i] = 0;                /* without ".TVV" */
 	}
@@ -1414,7 +1473,7 @@ static void lib_add(struct ctx *c, u32 num)
 	if (shw[0] == '.')
 		return;
 	if (!shw[0] && c->lb->kind == L_MUSIC)
-		scat(shw, "TRACKS");        /* music loose in MUSIC is one album */
+		scat(shw, "Tracks");        /* music loose in MUSIC is one album */
 	if (!shw[0]) {
 		/* a video in VIDEOS itself is a show of one */
 		so = no = lib_str(c, name);
@@ -1423,7 +1482,7 @@ static void lib_add(struct ctx *c, u32 num)
 		 * show's name above it already */
 		const char *e = name;
 		u32 k = slen(shw);
-		for (i = 0; i < k && name[i] == shw[i]; i++)
+		for (i = 0; i < k && plain(name[i]) == plain(shw[i]); i++)
 			;
 		if (i == k && name[k] == ' ' && name[k + 1] == '-' && name[k + 2] == ' ' && name[k + 3])
 			e = name + k + 3;
@@ -1513,7 +1572,7 @@ static s32 lib_load(struct ctx *c, s32 kind)
 	}
 	total = FS_COUNT(c->lb->fs);
 	if (total > 40)
-		message4(c, I_SD, "READING", 0, 0, 0);
+		message4(c, I_SD, "Reading", 0, 0, 0);
 	for (i = 1; i <= total; i++) {
 		housekeeping(c);
 		lib_add(c, (u32)i);
@@ -1663,7 +1722,7 @@ static void draw_shelf(struct ctx *c)
 {
 	u8 *fb = backbuf(c);
 	const char *name = show_name(c, c->lb->shw);
-	s32 k, y, lines = wrap(0, 0, 0, name, 0, 25, 3);
+	s32 k, y, lines = wrap(0, 0, 0, name, 0, 150, 3);
 	WHERE("shelf");
 	fill(fb, 0, 0, W, H, C_BLACK);
 	fill(fb, 39, SHELF_Y - 1, 82, 66, C_ACCENT);
@@ -1672,11 +1731,11 @@ static void draw_shelf(struct ctx *c)
 		for (k = -1; k <= 1; k += 2)
 			card(c, fb, (c->lb->shw + k + c->lb->ns) % c->lb->ns, 40 + k * 84, 1);
 	card(c, fb, c->lb->shw, 40, 0);
-	/* the name in full: up to three lines of 25, in the middle of what is under the stills */
+	/* the name in full: up to three lines, in the middle of what is under the stills */
 	y = SHELF_Y + 66;
 	fill(fb, 0, y, W, H - y, C_BAR);
 	fill(fb, 0, y, W, 1, C_DIM);
-	wrap(fb, 5, y + (H - y - lines * 10) / 2 + 1, name, C_WHITE, 25, 3);
+	wrap(fb, 5, y + (H - y - lines * LINE) / 2 + 2, name, C_WHITE, 150, 3);
 	corner(c, fb, 3);
 	show(c);
 }
@@ -1688,7 +1747,8 @@ static void draw_shelf(struct ctx *c)
  * so that it is the same in every list; one with longer numbers ("S05E03",
  * "1-02") has a wider one, for all of its rows.
  */
-struct cols { s32 x, chars, nums; };            /* where the labels start, how many characters of them fit */
+struct cols { s32 x, w, nums; };                /* where the labels start, how wide they can be */
+#define NUM_GAP 4                               /* between a number and its label */
 
 /* How many characters of a name are its number, and in *rest the label
  * after it: "02 RING ROAD", "2. RING ROAD", "1-02 RING ROAD",
@@ -1731,20 +1791,24 @@ static void list_cols(struct ctx *c, struct cols *k,
                       const char *(*name)(struct ctx *c, s32 i), s32 n, s32 nums)
 {
 	const char *rest;
-	s32 i, w, most = 2, with = 0;
+	s32 i, n1, w, with = 0;
 	k->x = COL_X + COL_W;
 	k->nums = 0;
 	for (i = 0; nums && i < n; i++) {
-		w = name_num(name(c, i), &rest);
-		with += w > 0;
-		if (w > most)
-			most = w;
+		const char *s = name(c, i);
+		n1 = name_num(s, &rest);
+		if (!n1)
+			continue;
+		with++;
+		w = COL_X + NUM_GAP + text(0, 0, 0, s, 0, 1, n1);
+		if (w > k->x + 1)               /* two wide digits: a pixel nearer the edge instead */
+			k->x = w;
 	}
-	if (with * 2 > n) {
+	if (with * 2 > n)
 		k->nums = 1;
-		k->x += (most - 2) * 6;
-	}
-	k->chars = (W + 1 - k->x) / 6;
+	else
+		k->x = COL_X + COL_W;
+	k->w = W - 2 - k->x;
 }
 
 /* Draws a row and returns its height; with fb 0 only that. The selected
@@ -1754,36 +1818,36 @@ static void list_cols(struct ctx *c, struct cols *k,
 static s32 row(u8 *fb, s32 y, const char *s, const struct cols *k, s32 sel, s32 on, s32 max)
 {
 	const char *t = s;
-	s32 x = k->x, n = k->chars, h = ROW, num = 0;
+	s32 x = k->x, w = k->w, h = ROW, num = 0;
 	u16 col = sel ? C_WHITE : C_GREY;
-	if ((u8)*s >= 0x80) {                       /* a picture and a space */
+	if (is_icon(*s)) {                          /* a picture and a space */
 		t = s + 2;
 	} else if (k->nums) {
 		num = name_num(s, &t);
 	}
 	if (sel) {
-		if (wrap(0, 0, 0, t, 0, n, max + 1) > max)
-			t = s, x = 5, n = 25, num = on = 0;
-		h = wrap(0, 0, 0, t, 0, n, max);
-		h = ROW - 10 + 10 * (h ? h : 1);
+		if (wrap(0, 0, 0, t, 0, w, max + 1) > max)
+			t = s, x = 5, w = W - 7, num = on = 0;
+		h = wrap(0, 0, 0, t, 0, w, max);
+		h = ROW - LINE + LINE * (h ? h : 1);
 	}
 	if (!fb)
 		return h;
 	if (sel) {
 		fill(fb, 0, y, W, h - 1, C_SEL);
 		fill(fb, 0, y, 2, h - 1, C_MARK);
-		wrap(fb, x, y + 4, t, col, n, max);
+		wrap(fb, x, y + 3, t, col, w, max);
 	} else {
-		text_cut(fb, x, y + 4, t, col, 1, n);
+		text_cut(fb, x, y + 3, t, col, 1, w);
 	}
 	if (on) {                                   /* the one that is heard: a speaker, for its number */
-		text(fb, x - COL_W, y + 4, I_VOL, C_MARK, 1, 0);
-	} else if (t != s && (u8)*s >= 0x80) {
-		text(fb, x - COL_W, y + 4, s, col, 1, 1);
+		text(fb, x - COL_W, y + 3, I_VOL, C_MARK, 1, 0);
+	} else if (t != s && is_icon(*s)) {
+		text(fb, x - COL_W, y + 3, s, col, 1, 1);
 	} else if (num) {
 		for (; *s == '0' && digit(s[1]); s++)
 			num--;
-		text(fb, x - 5 - (num * 6 - 1), y + 4, s, col, 1, num);
+		text(fb, x - NUM_GAP - text(0, 0, 0, s, 0, 1, num), y + 3, s, col, 1, num);
 	}
 	return h;
 }
@@ -1791,12 +1855,12 @@ static s32 row(u8 *fb, s32 y, const char *s, const struct cols *k, s32 sel, s32 
 /* The names of the show or album that is open. */
 static const char *track_name(struct ctx *c, s32 i) { return STR(c, EP(c, ep_video(c, i)).name); }
 
-/* The episodes: a line each, the selected one in full on up to five, which
+/* The episodes: a line each, the selected one in full on up to four, which
  * is the whole list. */
 #define B_TOP 66
 static s32 ep_row(struct ctx *c, u8 *fb, s32 y, const struct cols *cols, s32 k)
 {
-	return row(fb, y, track_name(c, k), cols, k == c->lb->sel, 0, 5);
+	return row(fb, y, track_name(c, k), cols, k == c->lb->sel, 0, 4);
 }
 
 static void draw_list(struct ctx *c)
@@ -1815,11 +1879,11 @@ static void draw_list(struct ctx *c)
 	if (still(c, ep_video(c, c->lb->sel), fb))
 		for (i = 0; i < 51 * W * 2; i++)
 			fb[i + 13 * W * 2] = fb[i + 38 * W * 2];
-	bar = wrap(0, 0, 0, name, 0, 19, 2) > 1 ? 23 : 13;
+	bar = title(0, name);
 	fill(fb, 0, 0, W, bar, C_BAR);
 	fill(fb, 0, 64, W, H - 64, C_BLACK);
 	fill(fb, 0, 64, W, 1, C_DIM);
-	wrap(fb, 4, 3, name, C_ACCENT, 19, 2);
+	title(fb, name);
 	for (k = c->lb->top, y = B_TOP; k < n && y + ep_row(c, 0, 0, &cols, k) <= H; k++)
 		y += ep_row(c, fb, y, &cols, k);
 	corner(c, fb, 3);
@@ -1891,14 +1955,14 @@ static void draw_bar(struct ctx *c, u8 *fb, u32 pos, u32 dur, s32 paused, s32 li
 	fill(fb, 4, y + 1, w, 2, C_ACCENT);
 	text(fb, COL_X, y + 7, paused ? I_PAUSE : I_PLAY, C_WHITE, 1, 0);
 	e = clock_str(t, pos);
-	if (dur) {
+	if (dur && !c->a_err) {         /* no room for it beside "No sound" */
 		e = scat(e, " / ");
 		clock_str(e, dur);
 	}
 	text(fb, COL_X + COL_W, y + 7, t, C_WHITE, 1, 0);
 	if (c->a_err) {
-		x = W - 4 - text_w("NO SOUND", 1);
-		text(fb, x, y + 7, "NO SOUND", C_ACCENT, 1, 0);
+		x = W - 4 - text_w("No sound", 1);
+		text(fb, x, y + 7, "No sound", C_ACCENT, 1, 0);
 		return;
 	}
 	e = scat(t, c->mute ? I_MUTE : I_VOL " ");
@@ -1913,7 +1977,7 @@ static void draw_sleep(struct ctx *c, u8 *fb, s32 solid, s32 lift);
 static void draw_osd(struct ctx *c, u8 *fb)
 {
 	/* the controls only over a video that is paused, and above its bar */
-	c->hint_drawn = (u8)hints(c, fb, HINT_VIDEO("PLAY"), 18, c->paused && hint_on(c));
+	c->hint_drawn = (u8)hints(c, fb, HINT_VIDEO("Play"), 18, c->paused && hint_on(c));
 	if (!c->hint_drawn)
 		draw_sleep(c, fb, 1, 0);
 	draw_bar(c, fb, play_pos(c), c->hd.duration_ms, c->paused, 0);
@@ -2199,9 +2263,9 @@ static void play_from(struct ctx *c, s32 k)
 		if (r == P_ERROR) {
 			u8 *fb = backbuf(c);
 			fill(fb, 0, 0, W, H, C_BLACK);
-			center(fb, 16, c->too_big ? "TOO LONG" : "CAN'T PLAY", C_WHITE, 2);
-			wrap(fb, 5, 44, STR(c, EP(c, ep_video(c, k)).name), C_GREY, 25, 6);
-			center(fb, 112, c->too_big ? "ADD IT AGAIN: TOOVII-ADD" : I_SD " ?", C_GREY, 1);
+			center(fb, 16, c->too_big ? "Too long" : "Can't play", C_WHITE, 2);
+			wrap(fb, 5, 44, STR(c, EP(c, ep_video(c, k)).name), C_GREY, 150, 5);
+			center(fb, 114, c->too_big ? "Run toovii-add again" : I_SD " ?", C_GREY, 1);
 			show(c);
 			wait_ms(c, 2500);
 			flush(c);
@@ -2356,7 +2420,7 @@ static void dec_skip(DECP dec, s32 back)
 
 /* ---- sleep sounds ---- */
 
-static const char *const gen_names[] = { "WHITE NOISE", "PINK NOISE", "BROWN NOISE" };
+static const char *const gen_names[] = { "White Noise", "Pink Noise", "Brown Noise" };
 static const u8 sleep_min[] = { 0, 15, 30, 60, 90 };
 #define N_GEN 3
 #define N_PCM 8
@@ -2373,7 +2437,7 @@ static char *noise_path(struct ctx *c, s32 id)
 	return c->tmp;
 }
 
-/* "Sleep_City_Rain.mp3" and "5_rain_sound.pcm" as "CITY RAIN" and "RAIN SOUND" */
+/* "Sleep_City_Rain.mp3" and "5_rain_sound.pcm" as "City Rain" and "Rain Sound" */
 static const char *noise_name(struct ctx *c, s32 id)
 {
 	const char *s;
@@ -2387,7 +2451,7 @@ static const char *noise_name(struct ctx *c, s32 id)
 	else
 		s = noise_file(id);
 	for (; *s && *s != '.'; s++)
-		*d++ = *s == '_' ? ' ' : *s;
+		*d++ = *s == '_' ? ' ' : d == c->tmp || d[-1] == ' ' ? (char)plain(*s) : *s;
 	*d = 0;
 	return c->tmp;
 }
@@ -2940,7 +3004,7 @@ static const char *playing(struct ctx *c)
 	return c->tmp;
 }
 
-/* The moon and "14M": what is left of the sleep timer, for a corner of a screen. 0 when it is not set. */
+/* The moon and "14m": what is left of the sleep timer, for a corner of a screen. 0 when it is not set. */
 static char *sleep_str(struct ctx *c, char *d)
 {
 	char *e;
@@ -2948,11 +3012,11 @@ static char *sleep_str(struct ctx *c, char *d)
 		return 0;
 	e = scat(d, I_MOON);
 	e = num(e, (c->sleep_end - now() + 59999) / 60000, 1);
-	scat(e, "M");
+	scat(e, "m");
 	return d;
 }
 
-#define M_BIG 25
+#define M_BIG 24
 
 /* Row k: draws it at y (not with fb 0) and returns its height. */
 static s32 menu_row(struct ctx *c, u8 *fb, s32 y, struct menu *m, const struct cols *cols, s32 k)
@@ -2964,20 +3028,21 @@ static s32 menu_row(struct ctx *c, u8 *fb, s32 y, struct menu *m, const struct c
 		if (!sel || k || !m->note)
 			return h;
 		if (fb) {
-			fill(fb, 0, y + h - 1, W, 13, C_SEL);
-			fill(fb, 0, y + h - 1, 2, 13, C_MARK);
-			hint_run(fb, COL_X, y + h + 2, cols->x - COL_X, m->note);
+			s32 end;
+			fill(fb, 0, y + h - 1, W, 15, C_SEL);
+			fill(fb, 0, y + h - 1, 2, 15, C_MARK);
+			hint_run(fb, COL_X, y + h + 2, m->note, &end);
 		}
-		return h + 13;
+		return h + 15;
 	}
 	if (fb) {
 		if (sel) {
 			fill(fb, 0, y, W, M_BIG - 1, C_SEL);
 			fill(fb, 0, y, 2, M_BIG - 1, C_MARK);
 		}
-		text_cut(fb, COL_X + COL_BIG, y + 5, t, sel ? C_WHITE : C_GREY, 2, 12);
+		text(fb, COL_X + COL_W, y + 8, t, sel ? C_WHITE : C_GREY, 1, 0);
 		if (on)
-			text(fb, COL_X, y + 9, I_VOL, C_MARK, 1, 0);
+			text(fb, COL_X, y + 8, I_VOL, C_MARK, 1, 0);
 	}
 	return M_BIG;
 }
@@ -2987,16 +3052,14 @@ static s32 menu_row(struct ctx *c, u8 *fb, s32 y, struct menu *m, const struct c
 static void draw_menu(struct ctx *c, struct menu *m)
 {
 	u8 *fb = backbuf(c);
-	s32 k, y, y0 = 0, bottom = H - (m->foot || m->foot_r ? 13 : 0) - (m->hint ? hint_h(m->hint) : 0);
+	s32 k, y, end, y0 = 0, bottom = H - (m->foot || m->foot_r ? 15 : 0) - (m->hint ? hint_h(m->hint) : 0);
 	struct cols cols;
 	list_cols(c, &cols, m->name, m->n, m->nums);
 	fill(fb, 0, 0, W, H, C_BLACK);
 	if (m->title || m->corner) {
-		y0 = m->title && !m->plain && wrap(0, 0, 0, m->title, 0, 19, 2) > 1 ? 23 : 13;
+		y0 = m->title && !m->plain ? title(fb, m->title) : 1 + LINE;
 		if (m->title && m->plain)
-			hint_run(fb, COL_X, 3, COL_BIG, m->title);       /* Home: what the Back button does there */
-		else if (m->title)
-			wrap(fb, 4, 3, m->title, C_ACCENT, 19, 2);
+			hint_run(fb, COL_X, 3, m->title, &end);       /* Home: what the Back button does there */
 		if (m->corner && !corner(c, fb, 3))
 			text(fb, W - 5 - text_w(m->corner, 1), 3, m->corner, C_GREY, 1, 0);
 		fill(fb, 0, y0, W, 1, C_DIM);
@@ -3015,11 +3078,11 @@ static void draw_menu(struct ctx *c, struct menu *m)
 		s32 w = m->foot_r ? text_w(m->foot_r, 1) + 8 : 0;
 		fill(fb, 0, y, W, 1, C_DIM);
 		if (m->foot) {
-			text(fb, COL_X, y + 4, I_VOL, C_MARK, 1, 0);
-			text_cut(fb, COL_X + COL_BIG, y + 4, m->foot, C_GREY, 1, (W - COL_X - COL_BIG - w) / 6);
+			text(fb, COL_X, y + 5, I_VOL, C_MARK, 1, 0);
+			text_cut(fb, COL_X + COL_W, y + 5, m->foot, C_GREY, 1, W - 4 - COL_X - COL_W - w);
 		}
 		if (m->foot_r)
-			text(fb, W - 4 - text_w(m->foot_r, 1), y + 4, m->foot_r, C_GREY, 1, 0);
+			text(fb, W - 4 - text_w(m->foot_r, 1), y + 5, m->foot_r, C_GREY, 1, 0);
 	}
 	if (m->hint)
 		hint_strip(fb, m->hint);
@@ -3102,20 +3165,20 @@ static s32 lib_wait(struct ctx *c, s32 kind)
 				if (c->lb->over == 1) {
 					c->lb->over = 2;
 					if (c->lb->ns >= MAX_SHOWS)
-						notice(c, "TOO MANY", "ONLY THE FIRST 200", "FOLDERS ARE SHOWN");
+						notice(c, "Too many", "Only the first 200", "folders are shown");
 					else
-						notice(c, "TOO MANY", "THE CARD HAS MORE FILES", "THAN CAN BE SHOWN");
+						notice(c, "Too many", "More files on the card", "than can be shown");
 				}
 				return n;
 			}
 			if (shown != n) {
 				if (n)
-					message4(c, I_SD, "INSERT CARD", kind == L_MUSIC ? "WITH A MUSIC FOLDER" : "WITH A VIDEOS FOLDER",
+					message4(c, I_SD, "Insert card", kind == L_MUSIC ? "With a Music folder" : "With a Videos folder",
 					         0, HINT_CLOSE);
 				else if (kind == L_MUSIC)
-					message4(c, I_SD, "NO MUSIC", "PUT A FOLDER PER ALBUM", "IN MUSIC ON THE CARD", HINT_CLOSE);
+					message4(c, I_SD, "No music", "Put a folder per album", "in Music on the card", HINT_CLOSE);
 				else
-					message4(c, I_SD, "NO VIDEOS", "PUT A FOLDER PER SHOW", "IN VIDEOS ON THE CARD", HINT_CLOSE);
+					message4(c, I_SD, "No videos", "Put a folder per show", "in Videos on the card", HINT_CLOSE);
 				shown = n;
 			}
 		}
@@ -3131,8 +3194,8 @@ static s32 lib_wait(struct ctx *c, s32 kind)
 
 /* ---------- screensaver ---------- */
 
-static const char *const months[] = { "JAN", "FEB", "MAR", "APR", "MAY", "JUN",
-	"JUL", "AUG", "SEP", "OCT", "NOV", "DEC" };
+static const char *const months[] = { "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+	"Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
 
 /*
  * The screen dimmed, with the time (when the clock has been set), what is
@@ -3168,23 +3231,23 @@ static s32 saver(struct ctx *c)
 			now_clock(c, &st);
 			if (clock_ok(&st)) {
 				hhmm(line, &st);
-				text(fb, 3 + x, y, line, C_WHITE, 5, 0);
+				text(fb, 4 + x, y + 4, line, C_WHITE, 4, 0);
 				e = num(line, st.day, 1);
 				*e++ = ' ';
 				e = scat(e, months[st.month - 1]);
 				*e++ = ' ';
 				num(e, st.year, 4);
-				text(fb, 5 + x, y + 41, line, C_WHITE, 1, 0);
+				text(fb, 5 + x, y + 43, line, C_WHITE, 1, 0);
 				y += 56;
 			} else if (!what && !c->sleep_end) {
 				/* nothing to say: a mark that the speaker is on */
 				fill(fb, 5 + x, y + 10, 3, 3, C_WHITE);
 			}
 			if (what) {
-				scopy(line, what, 36);  /* two lines of it at most */
+				scopy(line, what, sizeof line - 1);
 				text(fb, 5 + x, y, c->s_paused ? I_PAUSE : I_PLAY, C_MARK, 1, 0);
-				wrap(fb, 5 + COL_W + x, y, line, C_WHITE, 18, 2);
-				y += 24;
+				wrap(fb, 5 + COL_W + x, y, line, C_WHITE, W - 5 - COL_W - 11, 2);
+				y += 2 * LINE + 2;
 			}
 			if (sleep_str(c, line))
 				text(fb, 5 + x, y, line, C_WHITE, 1, 0);
@@ -3223,19 +3286,19 @@ static void draw_playing(struct ctx *c)
 	const char *album = show_name(c, s);
 	WHERE("track");
 	fill(fb, 0, 0, W, H, C_BLACK);
-	y = wrap(0, 0, 0, album, 0, 19, 2) > 1 ? 23 : 13;
-	wrap(fb, 4, 3, album, C_ACCENT, 19, 2);
+	y = title(fb, album);
 	corner(c, fb, 3);
 	fill(fb, 0, y, W, 1, C_DIM);
-	/* the name, large when it fits in three lines, down to the bar */
+	/* the name, large when it fits like that, down to the bar */
 	{
 		const char *name = STR(c, EP(c, c->s_item).name);
-		if (wrapx(0, 0, 0, name, 0, 12, 4, 2) <= 3)
-			wrapx(fb, 6, y + 9, name, C_WHITE, 12, 3, 2);
+		s32 big = (H - 18 - y - 4) / (2 * LINE);
+		if (wrapx(0, 0, 0, name, 0, W - 8, big + 1, 2) <= big)
+			wrapx(fb, 5, y + 8, name, C_WHITE, W - 8, big, 2);
 		else
-			wrap(fb, 5, y + 7, name, C_WHITE, 25, (H - 18 - y - 9) / 10);
+			wrap(fb, 5, y + 7, name, C_WHITE, W - 9, (H - 18 - y - 6) / LINE);
 	}
-	if (!hints(c, fb, c->s_paused ? HINT_TRACK("PLAY") : HINT_TRACK("PAUSE"), 18, hint_on(c)))
+	if (!hints(c, fb, c->s_paused ? HINT_TRACK("Play") : HINT_TRACK("Pause"), 18, hint_on(c)))
 		draw_sleep(c, fb, 0, 0);
 	draw_bar(c, fb, (u32)music_sec(c) * 1000, music_total(c) * 1000, c->s_paused, 0);
 	show(c);
@@ -3289,7 +3352,7 @@ static void music_screen(struct ctx *c)
 	flush(c);
 	if (c->s_bad >= 3) {
 		c->s_bad = 0;
-		notice(c, "CAN'T PLAY", "THESE FILES ARE NOT", "MUSIC THE SPEAKER KNOWS");
+		notice(c, "Can't play", "These are not music", "files the speaker knows");
 	}
 }
 
@@ -3402,11 +3465,11 @@ static const char *sleep_row(struct ctx *c, s32 i)
 	char *e;
 	if (i > 0)
 		return noise_name(c, c->noise_id[i - 1]);
-	e = scat(c->tmp, I_MOON " TIMER: ");
+	e = scat(c->tmp, I_MOON " Timer: ");
 	if (!c->sleep_end)
-		return scat(e, "OFF"), c->tmp;
+		return scat(e, "off"), c->tmp;
 	e = num(e, (c->sleep_end - now() + 59999) / 60000, 1);
-	scat(e, " MIN");
+	scat(e, " min");
 	return c->tmp;
 }
 
@@ -3446,15 +3509,17 @@ static s32 sleep_screen(struct ctx *c, s32 i)
 			WHERE("sleep sound");
 			fill(fb, 0, 0, W, H, C_BLACK);
 			/* in the middle of the screen; the controls come under it */
-			center(fb, 30, on ? "PLAYING" : "STOPPED", on ? C_MARK : C_GREY, 1);
-			if (text_w(name, 2) <= W - 8)
+			center(fb, 30, on ? "Playing" : "Stopped", on ? C_MARK : C_GREY, 1);
+			if (text_w(name, 2) <= W - 4)
 				center(fb, 48, name, C_WHITE, 2);
+			else if (text_w(name, 1) <= W - 4)
+				center(fb, 50, name, C_WHITE, 1);
 			else
-				wrap(fb, 5, 46, name, C_WHITE, 25, 3);
+				wrap(fb, 5, 46, name, C_WHITE, W - 9, 2);
 			if (sleep_str(c, t))
 				center(fb, 80, t, C_GREY, 1);
 			corner(c, fb, 3);
-			hints(c, fb, on ? HINT_SOUND("STOP") : HINT_SOUND("PLAY"), 0, hint_on(c));
+			hints(c, fb, on ? HINT_SOUND("Stop") : HINT_SOUND("Play"), 0, hint_on(c));
 			show(c);
 			drawn = now();
 			redraw = 0;
@@ -3496,7 +3561,7 @@ static void sleep_sounds(struct ctx *c)
 	m.top = c->noise_top;
 	m.name = sleep_row;
 	m.mark = sleep_mark;
-	m.note = I_JOY " PRESS: CHANGE";
+	m.note = I_JOY " Press: Change";
 	flush(c);
 	/* straight to the sound that plays; Back from there is this list */
 	for (i = 0; i < c->noise_n; i++)
@@ -3548,7 +3613,7 @@ static const char *radio_row(struct ctx *c, s32 i)
 		freq_str(c->tmp, c->fm_pre[i]);
 		return c->tmp;
 	}
-	return i == c->fm_n ? "TUNE" : "SCAN";
+	return i == c->fm_n ? "Tune" : "Scan";
 }
 
 static s32 radio_mark(struct ctx *c, s32 i) { return radio_is_on(c) && i < c->fm_n && c->fm_pre[i] == c->fm_freq; }
@@ -3576,16 +3641,16 @@ static void radio_draw(struct ctx *c)
 	WHERE("radio");
 	fill(fb, 0, 0, W, H, C_BLACK);
 	freq_str(t, c->fm_freq);
-	x = text(fb, 6, 30, t, on ? C_WHITE : C_DIM, 3, 0);
-	text(fb, x + 2, 44, "MHZ", C_GREY, 1, 0);
+	x = text(fb, 6, 32, t, on ? C_WHITE : C_DIM, 3, 0);
+	text(fb, x + 2, 48, "MHz", C_GREY, 1, 0);
 	for (i = 0; i < 4 && on; i++)
-		fill(fb, W - 30 + i * 6, 47 - i * 4, 4, 4 + i * 4, i < bars ? C_ACCENT : C_SEL);
+		fill(fb, W - 30 + i * 6, 70 - i * 3, 4, 4 + i * 3, i < bars ? C_ACCENT : C_SEL);
 	if (!on)
-		text(fb, 8, 10, "RADIO OFF", C_GREY, 1, 0);
+		text(fb, 8, 10, "Radio off", C_GREY, 1, 0);
 	else if (kept)
-		text(fb, 8, 10, c->fm_unsaved ? "SAVED " I_SD " ?" : "SAVED", C_MARK, 1, 0);
+		text(fb, 8, 10, c->fm_unsaved ? "Saved " I_SD " ?" : "Saved", C_MARK, 1, 0);
 	if (sleep_str(c, t))
-		text(fb, 8, 62, t, C_GREY, 1, 0);
+		text(fb, 8, 66, t, C_GREY, 1, 0);
 	/* the dial: the band, a tick for each saved station, and where it is tuned */
 	fill(fb, 10, 91, 141, 1, C_DIM);
 	for (i = 0; i < c->fm_n; i++)
@@ -3595,8 +3660,8 @@ static void radio_draw(struct ctx *c)
 	text(fb, W - 6 - text_w("108", 1), 97, "108", C_DIM, 1, 0);
 	corner(c, fb, 10);
 	/* with the list full there is nothing a held press can save */
-	hints(c, fb, !on ? HINT_RADIO_OFF : kept ? HINT_RADIO("REMOVE") :
-	      c->fm_n < FM_MAX ? HINT_RADIO("SAVE") : HINT_RADIO_FULL, 0, hint_on(c));
+	hints(c, fb, !on ? HINT_RADIO_OFF : kept ? HINT_RADIO("Delete") :
+	      c->fm_n < FM_MAX ? HINT_RADIO("Save") : HINT_RADIO_FULL, 0, hint_on(c));
 	show(c);
 }
 
@@ -3639,15 +3704,15 @@ static void radio_scan(struct ctx *c)
 		done = f >= FM_HIGH;
 		if (f % 50 == 0 || done) {
 			e = freq_str(l1, f);
-			scat(e, " MHZ");
-			message4(c, 0, "SCANNING", l1, 0, I_BACK " STOP");
+			scat(e, " MHz");
+			message4(c, 0, "Scanning", l1, 0, I_BACK " Stop");
 		}
 	}
 	if (done && c->fm_n) {
 		radio_save(c);
 		back = c->fm_pre[0];
 		e = num(l1, c->fm_n, 1);
-		scat(e, " FOUND");
+		scat(e, " found");
 		found = 1;
 	} else {
 		c->fm_n = (u8)kept;
@@ -3658,7 +3723,7 @@ static void radio_scan(struct ctx *c)
 		if (mine && c->s_kind == S_RADIO)
 			snd_stop(c);
 		if (done)                   /* stopped by Back: straight back, no notice */
-			notice(c, "NONE FOUND", "THE SAVED STATIONS", "ARE AS THEY WERE");
+			notice(c, "None found", "The saved stations", "are as they were");
 	}
 	flush(c);
 	if (c->s_kind == S_RADIO) {
@@ -3677,7 +3742,7 @@ static s32 radio_ask(struct ctx *c, const char *what, u32 f)
 	u32 t = now();
 	s32 a;
 	e = freq_str(l1, f);
-	scat(e, " MHZ");
+	scat(e, " MHz");
 	flush(c);
 	message4(c, 0, what, l1, 0, HINT_ASK);
 	while (now() - t < 10000) {
@@ -3703,9 +3768,9 @@ static s32 radio_start(struct ctx *c, u32 f)
 	if (r > 0)
 		return 1;
 	if (r)
-		notice(c, "NO RADIO", "ITS SOUND DID", "NOT START");
+		notice(c, "No radio", "Its sound did", "not start");
 	else
-		notice(c, "NO RADIO", "THE FM CHIP DID", "NOT ANSWER");
+		notice(c, "No radio", "The FM chip did", "not answer");
 	flush(c);
 	return 0;
 }
@@ -3760,14 +3825,14 @@ static void radio_screen(struct ctx *c)
 		case A_HOLD:
 			i = radio_find(c, c->fm_freq);
 			if (i >= 0) {
-				if (radio_ask(c, "REMOVE?", c->fm_freq)) {
+				if (radio_ask(c, "Delete?", c->fm_freq)) {
 					for (c->fm_n--; i < c->fm_n; i++)
 						c->fm_pre[i] = c->fm_pre[i + 1];
 					radio_save(c);
 				}
 			} else if (c->fm_n >= FM_MAX) {
-				notice(c, "LIST FULL", "REMOVE A STATION", "TO SAVE THIS ONE");
-			} else if (radio_ask(c, "SAVE?", c->fm_freq)) {
+				notice(c, "List full", "Delete a station", "to save this one");
+			} else if (radio_ask(c, "Save?", c->fm_freq)) {
 				radio_add(c, c->fm_freq);
 				radio_save(c);
 			}
@@ -3933,13 +3998,13 @@ static void videos(struct ctx *c)
 
 /* ---------- home ---------- */
 
-static const char *const home_names[] = { "VIDEOS", "MUSIC", "RADIO", "SLEEP SOUNDS" };
+static const char *const home_names[] = { "Videos", "Music", "Radio", "Sleep Sounds" };
 static const char *home_row(struct ctx *c, s32 i) { (void)c; return home_names[i]; }
 static s32 home_mark(struct ctx *c, s32 i) { return i > 0 && c->s_kind == i; }
 
 /* The four things the speaker does, and where it starts. Returns the one
  * chosen. The first row says what the Back button does here (held: off;
- * pressed: nothing, this is the top) and has the clock; the last line what
+ * pressed: nothing, this is the top) and then has the date and the clock; the last line what
  * plays and the sleep timer's time left. */
 static s32 home(struct ctx *c)
 {
@@ -3978,7 +4043,7 @@ static s32 home(struct ctx *c)
 			m.title = hint_on(c) ? HINT_OFF : date[0] ? date : 0;
 			m.plain = 1;
 			hint_said(c, hint_on(c));
-			m.corner = top[0] ? top : " ";
+			m.corner = top[0] && !hint_on(c) ? top : " ";  /* no room for both */
 			WHERE("home");
 			draw_menu(c, &m);
 			drawn = now();
@@ -4043,7 +4108,7 @@ void player_main(void *arg)
 	}
 	if (!c || !c->libs[0].blk) {
 		imd_wait();
-		center(sb, 72, "OUT OF MEMORY", C_GREY, 1);
+		center(sb, 72, "Out of memory", C_GREY, 1);
 		lcd_send(sb);
 		for (;;)
 			nap();

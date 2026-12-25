@@ -246,45 +246,44 @@ static void fill(u8 *fb, s32 x, s32 y, s32 w, s32 h, u16 col)
 }
 
 /*
- * Draws text in the 5x7 font, 6 px per character at scale 1; at most n
- * characters when n is not 0. The font has capitals only: small letters are
- * drawn as capitals, and what it lacks as a space. The bytes from 0x80 are
- * the icons (icons.h): all ICON wide and high, as far above the letters as
- * below, and one character each for n.
+ * Draws text in the font of font.h at sc times its size; at most n
+ * characters when n is not 0. With fb 0 it only measures. Returns the x
+ * after it. Every letter has its own width. y is a line two rows under a
+ * glyph's top: capitals have their top at y - 1 and stand on y + 7, "g"
+ * hangs down to y + 9. What the font lacks is drawn as a space. The bytes
+ * from 0x80 on are the icons (icons.h): all ICON wide and high, as far above
+ * the capitals as below, and one character each for n.
  */
-static s32 glyph_w(u8 ch) { return ch >= 0x80 && ch < 0x80 + N_ICONS ? ICON + 2 : 6; }
+static s32 is_icon(char ch) { return (u8)ch >= 0x80 && (u8)ch < 0x80 + N_ICONS; }
 
 static s32 text(u8 *fb, s32 x, s32 y, const char *s, u16 col, s32 sc, s32 n)
 {
 	while (*s) {
 		u8 ch = (u8)*s++;
-		const u8 *g;
-		s32 cx, cy;
-		if (ch >= 0x80 && ch < 0x80 + N_ICONS) {
-			const unsigned short *ic = icons[ch - 0x80];
-			for (cy = 0; cy < ICON; cy++)
-				for (cx = 0; cx < ICON; cx++)
-					if (ic[cy] & (1 << cx))
-						fill(fb, x + cx * sc, y + (cy - (ICON - 7) / 2) * sc, sc, sc, col);
-			x += (ICON + 2) * sc;
-			if (n && !--n)
-				break;
-			continue;
+		const u16 *g = font_cols;
+		s32 cx, cy, w = ICON, h = ICON, i = 0;
+		if (is_icon(ch)) {
+			g = icons[ch - 0x80];
+		} else {
+			for (; i < (s32)sizeof font_ch && font_ch[i] != ch; i++)
+				g += font_w[i];
+			if (i == (s32)sizeof font_ch)
+				i = 0, g = font_cols;       /* the first one is the space */
+			w = font_w[i];
+			h = FONT_ROWS;
 		}
-		if (ch >= 'a' && ch <= 'z')
-			ch -= 32;
-		if (ch >= 4 && ch < 32)
-			ch = ' ';
-		if (ch >= 32)
-			ch = ch > 127 ? 4 : ch >= 123 ? ch - 54 : ch - 28;       /* 0..3, 32..96, 123..127 */
-		g = font5x7 + ch * 5;
-		for (cx = 0; cx < 5; cx++)
-			for (cy = 0; cy < 7; cy++)
+		for (cx = 0; fb && cx < w; cx++)
+			for (cy = 0; cy < h; cy++)
 				if (g[cx] & (1 << cy))
-					fill(fb, x + cx * sc, y + cy * sc, sc, sc, col);
-		x += 6 * sc;
+					fill(fb, x + cx * sc, y + (cy - 2) * sc, sc, sc, col);
+		x += (w + (h == ICON ? 2 : FONT_GAP)) * sc;
 		if (n && !--n)
 			break;
+#ifndef LOADER
+		if (ch >= 32 && ch < 127 && (u8)*s >= 32 && (u8)*s < 127 &&
+		    font_kern[(ch - 32) * 12 + (*s - 32) / 8] >> ((*s - 32) & 7) & 1)
+			x -= sc;
+#endif
 	}
 	return x;
 }
@@ -297,22 +296,7 @@ static u32 slen(const char *s)
 	return n;
 }
 
-static s32 text_w(const char *s, s32 sc)
-{
-	s32 w = 0;
-	while (*s)
-		w += glyph_w((u8)*s++);
-	return w * sc - sc;
-}
-
-/* A name on one line of at most n characters: one that is longer ends in "...". */
-static s32 text_cut(u8 *fb, s32 x, s32 y, const char *s, u16 col, s32 sc, s32 n)
-{
-	if ((s32)slen(s) <= n)
-		return text(fb, x, y, s, col, sc, n);
-	x = text(fb, x, y, s, col, sc, n - 1);
-	return text(fb, x, y, "\x7f", col, sc, 1);
-}
+static s32 text_w(const char *s, s32 sc) { return text(0, 0, 0, s, 0, sc, 0) - sc; }
 
 static void center(u8 *fb, s32 y, const char *s, u16 col, s32 sc)
 {
@@ -342,57 +326,52 @@ static s32 hint_h(const char *hint)
 /*
  * Columns. Whatever stands in front of a label (a picture, a track's number)
  * has a column of its own, so that the labels start at the same x in every
- * row: COL_X + COL_W on every screen (Home's large rows: COL_BIG, since
- * "SLEEP SOUNDS" would not fit). The picture is at the column's left.
+ * row: COL_X + COL_W on every screen. The picture is at the column's left.
  */
 #define COL_X 3
-#define COL_W 16
-#define COL_BIG 14
-/* One line of a hint from x on: the pictures white, each in a column w wide,
- * the words grey. Stops at a tab, a new line or the end, and returns where. */
-static const char *hint_run(u8 *fb, s32 x, s32 y, s32 w, const char *hint)
+#define COL_W 19
+/* One line of a hint from x on: the pictures in a column COL_W wide; a word
+ * that ends in ":" is what to do with the control and is as white as its
+ * picture, without the colon; what that does is grey. Stops at a tab, a new
+ * line or the end, and returns where; *end is the x after it. fb 0: only that. */
+static const char *hint_run(u8 *fb, s32 x, s32 y, const char *hint, s32 *end)
 {
 	while (*hint && *hint != '\n' && *hint != '\t') {
-		if ((u8)*hint >= 0x80) {
+		s32 n = 1, key;
+		if (is_icon(*hint)) {
 			text(fb, x, y, hint++, C_WHITE, 1, 1);
-			x += w;
+			x += COL_W;
 			if (*hint == ' ')
 				hint++;
-		} else {
-			x = text(fb, x, y, hint++, C_GREY, 1, 1);
+			continue;
 		}
+		while ((u8)hint[n - 1] > ' ' && (u8)hint[n] > ' ')
+			n++;
+		key = hint[n - 1] == ':';
+		x = text(fb, x, y, hint, key ? C_WHITE : C_GREY, 1, n - key);
+		hint += n;
 	}
+	*end = x;
 	return hint;
-}
-static s32 hint_w(const char *p)
-{
-	s32 w = 0;
-	for (; *p && *p != '\n' && *p != '\t'; p++) {
-		if ((u8)*p < 0x80) {
-			w += 6;
-		} else {
-			w += COL_W;
-			if (p[1] == ' ')
-				p++;
-		}
-	}
-	return w;
 }
 /* All the lines of a hint, the first at y. What is set to the right is a
  * column too: it starts where the longest of it has to. */
 static void hint_lines(u8 *fb, s32 y, const char *hint)
 {
 	const char *p;
-	s32 right = 0;
+	s32 right = 0, w;
 	for (p = hint; *p; p++)
-		if (*p == '\t' && hint_w(p + 1) > right)
-			right = hint_w(p + 1);
-	hint = hint_run(fb, COL_X, y, COL_W, hint);
+		if (*p == '\t') {
+			hint_run(0, 0, 0, p + 1, &w);
+			if (w > right)
+				right = w;
+		}
+	hint = hint_run(fb, COL_X, y, hint, &w);
 	while (*hint) {
 		if (*hint == '\n')
-			hint = hint_run(fb, COL_X, y += HINT_LINE, COL_W, hint + 1);
+			hint = hint_run(fb, COL_X, y += HINT_LINE, hint + 1, &w);
 		else
-			hint = hint_run(fb, W - 2 - right, y, COL_W, hint + 1);
+			hint = hint_run(fb, W - 2 - right, y, hint + 1, &w);
 	}
 }
 static void hint_strip(u8 *fb, const char *hint)
@@ -418,7 +397,7 @@ static void panel(u8 *fb, const char *icon, const char *big, const char *l1, con
 	if (l1)
 		center(fb, y + 30, l1, C_GREY, 1);
 	if (l2)
-		center(fb, y + 42, l2, C_GREY, 1);
+		center(fb, y + 44, l2, C_GREY, 1);
 	if (hint)
 		hint_strip(fb, hint);
 }
