@@ -246,44 +246,14 @@ static void fill(u8 *fb, s32 x, s32 y, s32 w, s32 h, u16 col)
 }
 
 /*
- * The large text, a font of its own that was drawn at 24 px: the glyph number
- * i of font.h, packed by pack() in font.py, from x on and standing on line y.
- * Returns how far it is to the next one; with fb 0 only that.
- */
-static s32 glyph24(u8 *fb, s32 x, s32 y, s32 i, u16 col)
-{
-	u32 v = big_head[i];
-	s32 w = v >> 5 & 31, h = v >> 10 & 31, at = 0, k, run, on = 0;
-	const u8 *p = big_runs;
-	if (!fb)
-		return v & 31;
-	for (k = 0; k < i; k++)
-		p += big_head[k] >> 24;
-	if (v >> 23 & 1)
-		glyph24(fb, x, y, *p++, col);           /* the letter under an accent */
-	x += (s32)(v >> 15 & 7) - 2;
-	y += (s32)(v >> 18 & 31) - 24;
-	for (k = 0; at < w * h; k++) {
-		run = p[k / 2] >> (k & 1) * 4 & 15;
-		for (i = 0; i < run; i++, at++)
-			if (on)
-				fill(fb, x + at / h, y + at % h, 1, 1, col);
-		if (run < 15)
-			on = !on;
-	}
-	return v & 31;
-}
-
-/*
- * Draws text: with sc 1 in the font of font.h, with sc 2 in the large one
- * (icons at sc times their size); at most n characters when n is not 0. With
- * fb 0 it only measures. Returns the x after it. Every letter has its own
- * width. y is a line two rows under a glyph's top: capitals have their top at
- * y - 1 and stand on y + 7, "g" hangs down to y + 9; large ones are from
- * y - 2 to y + 15, "g" to y + 20, accents on capitals from y - 8. What the
- * font lacks is drawn as a space. The bytes from 0x80 on are the icons
- * (icons.h): all ICON wide and high, as far above the capitals as below, and
- * one character each for n.
+ * Draws text in the font of font.h, sc times its size: letters are only
+ * drawn at 1, the one size they are made for, a lone icon at any; at most n
+ * characters when n is not 0. With fb 0 it only measures. Returns the x
+ * after it. Every letter has its own width. y is a line two rows under a
+ * glyph's top: capitals have their top at y - 1 and stand on y + 7, "g"
+ * hangs down to y + 9. What the font lacks is drawn as a space. The bytes
+ * from 0x80 on are the icons (icons.h): all ICON wide and high, as far above
+ * the capitals as below, and one character each for n.
  */
 static s32 is_icon(char ch) { return (u8)ch >= 0x80 && (u8)ch < 0x80 + N_ICONS; }
 
@@ -302,12 +272,6 @@ static s32 text(u8 *fb, s32 x, s32 y, const char *s, u16 col, s32 sc, s32 n)
 				i = 0, g = font_cols;       /* the first one is the space */
 			w = font_w[i];
 			h = FONT_ROWS;
-			if (sc == 2) {
-				x += glyph24(fb, x, y + 16, i, col);
-				if (n && !--n)
-					break;
-				continue;
-			}
 		}
 		for (cx = 0; fb && cx < w; cx++)
 			for (cy = 0; cy < h; cy++)
@@ -419,22 +383,22 @@ static void hint_strip(u8 *fb, const char *hint)
 	hint_lines(fb, H - h + 6, hint);
 }
 
-/* A whole-screen message: an icon (large) or none, a word or two, up to two
- * lines, and the controls. */
+/* A whole-screen message: an icon (large) or none, a word or two in white, up
+ * to two grey lines, and the controls. */
 static void panel(u8 *fb, const char *icon, const char *big, const char *l1, const char *l2, const char *hint)
 {
-	s32 y = 40;
+	s32 y = 44;
 	fill(fb, 0, 0, W, H, C_BLACK);
 	if (icon) {
 		center(fb, big ? 14 : 50, icon, C_WHITE, 3);
-		y = 50;
+		y = 56;
 	}
 	if (big)
-		center(fb, y, big, C_WHITE, 2);
+		center(fb, y, big, C_WHITE, 1);
 	if (l1)
-		center(fb, y + 30, l1, C_GREY, 1);
+		center(fb, y + 18, l1, C_GREY, 1);
 	if (l2)
-		center(fb, y + 44, l2, C_GREY, 1);
+		center(fb, y + 31, l2, C_GREY, 1);
 	if (hint)
 		hint_strip(fb, hint);
 }

@@ -153,24 +153,19 @@ The letters (v33) are Old Wake by Antimagic, CC0
 and accents too, each as wide as it is. `fonts/` has the Playdate font file
 as it comes and `font.py` makes `font.h` from it; `FONT=other.fnt sh
 build.sh` builds with another one. So nothing is laid out in characters:
-`text()` with no picture to draw in measures, `fits()`, `wrapx()` and
+`text()` with no picture to draw in measures, `fits()`, `wrap()` and
 `text_cut()` take pixels. A name that is cut keeps a "(Part 2)" at its end.
 The loader has only the characters of its own messages, which `font.py`
 reads from `loader.c`.
 
-Large text (messages, a track's name, a sleep sound, the radio's frequency,
-the clock) is another font (v37), drawn at 24 px: New Century Schoolbook
-Bold, a bitmap font of the X Window System, free to use and change with the
-notice in `fonts/ncenB24.bdf`. Old Wake at twice its size never looked right,
-with any rule: its shapes are drawn for 12 px, and what is a clever pixel
-there is a lump at 24. `pack()` in `font.py` packs it into `font.h` (4 KB)
-and `glyph24()` in `toovii.h` draws it.
+There is one size of text (v38). Larger ones were tried, Old Wake by a rule
+and drawn anew (v34-v36) and another font (v37); what matters on a screen is
+white, the rest grey.
 
 Browse screens (the shelf, lists) have no hint lines; the sleep timer's row
 says `Press: Change` while it is the selected one. Without the panel the
 radio's screen has, under the frequency, the dial: the band, a tick for
-each saved station and a mark where it is tuned. A track's name is large
-when it fits (three lines; two under a title of two). The
+each saved station and a mark where it is tuned. The
 pictures are in `font.py` (one list, all of them 11x11; the card on a
 whole-screen message is the same one, three times as large); the lines are strings
 in `player.c` (`HINT_...`) drawn by `hint_strip()` in `toovii.h`. How they

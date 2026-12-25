@@ -400,74 +400,70 @@ static void show(struct ctx *c)
 }
 
 /* How many characters of s fit in w pixels; all of them when it returns slen(s). */
-static s32 fits(const char *s, s32 w, s32 sc)
+static s32 fits(const char *s, s32 w)
 {
 	s32 n = 0;
-	while (s[n] && text(0, 0, 0, s, 0, sc, n + 1) - sc <= w)
+	while (s[n] && text(0, 0, 0, s, 0, 1, n + 1) - 1 <= w)
 		n++;
 	return n;
 }
 
 /* A name on one line at most w wide. One that is wider ends in "...", or has
  * it before a "(Part 2)" at its end, which tells it from the others. */
-static void text_cut(u8 *fb, s32 x, s32 y, const char *s, u16 col, s32 sc, s32 w)
+static void text_cut(u8 *fb, s32 x, s32 y, const char *s, u16 col, s32 w)
 {
 	const char *tail = "";
 	s32 n = (s32)slen(s), i = n;
-	if (text_w(s, sc) > w) {
+	if (text_w(s, 1) > w) {
 		if (n && s[n - 1] == ')') {
 			while (i > 0 && s[i] != '(')
 				i--;
-			if (i > 1 && text_w(s + i - 1, sc) < w / 2)
+			if (i > 1 && text_w(s + i - 1, 1) < w / 2)
 				tail = s + i - 1;
 		}
-		n = fits(s, w - text(0, 0, 0, "\x7f", 0, sc, 0) - (*tail ? text_w(tail, sc) : 0), sc);
+		n = fits(s, w - text(0, 0, 0, "\x7f", 0, 1, 0) - (*tail ? text_w(tail, 1) : 0));
 		while (n > 1 && s[n - 1] == ' ')
 			n--;
-		x = text(fb, x, y, s, col, sc, n);
-		x = text(fb, x, y, "\x7f", col, sc, 0);
+		x = text(fb, x, y, s, col, 1, n);
+		x = text(fb, x, y, "\x7f", col, 1, 0);
 		s = tail;
 	}
-	text(fb, x, y, s, col, sc, 0);
+	text(fb, x, y, s, col, 1, 0);
 }
 
 /*
  * Draws s in lines at most w wide, LINE apart, broken at spaces, at most max
- * lines. Returns the number of lines; with fb 0 it only counts, and a word
- * that is wider than a line counts as too many.
+ * lines. Returns the number of lines; with fb 0 it only counts.
  */
 #define LINE 13
-static s32 wrapx(u8 *fb, s32 x, s32 y, const char *s, u16 col, s32 w, s32 max, s32 sc)
+static s32 wrap(u8 *fb, s32 x, s32 y, const char *s, u16 col, s32 w, s32 max)
 {
-	s32 lines = 0, broken = 0;
+	s32 lines = 0;
 	while (*s && lines < max) {
-		s32 cut = fits(s, w, sc), i;
+		s32 cut = fits(s, w), i;
 		if (s[cut]) {
 			for (i = cut; i > 0 && s[i] != ' '; i--)
 				;
 			if (i)
 				cut = i;
-			else
-				broken = 1;
 			if (!cut)
 				cut = 1;
 		}
 		if (fb) {
 			/* the last line allowed, with more to come: it ends in "..." */
 			if (lines + 1 == max && s[cut])
-				text_cut(fb, x, y + lines * LINE * sc, s, col, sc, w);
+				text_cut(fb, x, y + lines * LINE, s, col, w);
 			else
-				text(fb, x, y + lines * LINE * sc, s, col, sc, cut);
+				text(fb, x, y + lines * LINE, s, col, 1, cut);
 		}
 		lines++;
 		s += cut;
 		while (*s == ' ')
 			s++;
 	}
-	return broken && sc > 1 ? max : lines;
+	return lines;
 }
 
-#define wrap(fb, x, y, s, col, w, max) wrapx(fb, x, y, s, col, w, max, 1)
 /* The title over a list: one line or two, clear of the corner at its right
  * (the volume, for a moment); one that fits the screen's width stays on one
  * line all the same. Returns where its line goes. */
@@ -1838,7 +1834,7 @@ static s32 row(u8 *fb, s32 y, const char *s, const struct cols *k, s32 sel, s32 
 		fill(fb, 0, y, 2, h - 1, C_MARK);
 		wrap(fb, x, y + 3, t, col, w, max);
 	} else {
-		text_cut(fb, x, y + 3, t, col, 1, w);
+		text_cut(fb, x, y + 3, t, col, w);
 	}
 	if (on) {                                   /* the one that is heard: a speaker, for its number */
 		text(fb, x - COL_W, y + 3, I_VOL, C_MARK, 1, 0);
@@ -2263,7 +2259,7 @@ static void play_from(struct ctx *c, s32 k)
 		if (r == P_ERROR) {
 			u8 *fb = backbuf(c);
 			fill(fb, 0, 0, W, H, C_BLACK);
-			center(fb, 16, c->too_big ? "Too long" : "Can't play", C_WHITE, 2);
+			center(fb, 20, c->too_big ? "Too long" : "Can't play", C_WHITE, 1);
 			wrap(fb, 5, 44, STR(c, EP(c, ep_video(c, k)).name), C_GREY, 150, 5);
 			center(fb, 114, c->too_big ? "Run toovii-add again" : I_SD " ?", C_GREY, 1);
 			show(c);
@@ -3079,7 +3075,7 @@ static void draw_menu(struct ctx *c, struct menu *m)
 		fill(fb, 0, y, W, 1, C_DIM);
 		if (m->foot) {
 			text(fb, COL_X, y + 5, I_VOL, C_MARK, 1, 0);
-			text_cut(fb, COL_X + COL_W, y + 5, m->foot, C_GREY, 1, W - 4 - COL_X - COL_W - w);
+			text_cut(fb, COL_X + COL_W, y + 5, m->foot, C_GREY, W - 4 - COL_X - COL_W - w);
 		}
 		if (m->foot_r)
 			text(fb, W - 4 - text_w(m->foot_r, 1), y + 5, m->foot_r, C_GREY, 1, 0);
@@ -3201,7 +3197,7 @@ static const char *const months[] = { "Jan", "Feb", "Mar", "Apr", "May", "Jun",
  * The screen dimmed, with the time (when the clock has been set), what is
  * playing and the sleep timer; it all moves a little every minute. The
  * backlight goes to Divoom's lowest step, for a dark room, so everything is
- * drawn white on black and the time in the large size. Any key brings the screen back; the knob's turn or
+ * drawn white on black. Any key brings the screen back; the knob's turn or
  * press is returned, to do what the knob does, and nothing else is.
  */
 static s32 saver(struct ctx *c)
@@ -3230,14 +3226,14 @@ static s32 saver(struct ctx *c)
 			now_clock(c, &st);
 			if (clock_ok(&st)) {
 				hhmm(line, &st);
-				text(fb, 5 + x, y + 4, line, C_WHITE, 2, 0);
+				text(fb, 5 + x, y, line, C_WHITE, 1, 0);
 				e = num(line, st.day, 1);
 				*e++ = ' ';
 				e = scat(e, months[st.month - 1]);
 				*e++ = ' ';
 				num(e, st.year, 4);
-				text(fb, 5 + x, y + 26, line, C_WHITE, 1, 0);
-				y += 41;
+				text(fb, 5 + x, y + LINE, line, C_WHITE, 1, 0);
+				y += 2 * LINE + 5;
 			} else if (!what && !c->sleep_end) {
 				/* nothing to say: a mark that the speaker is on */
 				fill(fb, 5 + x, y + 10, 3, 3, C_WHITE);
@@ -3288,15 +3284,7 @@ static void draw_playing(struct ctx *c)
 	y = title(fb, album);
 	corner(c, fb, 3);
 	fill(fb, 0, y, W, 1, C_DIM);
-	/* the name, large when it fits like that, down to the bar */
-	{
-		const char *name = STR(c, EP(c, c->s_item).name);
-		s32 big = (H - 18 - y - 4) / (2 * LINE);
-		if (wrapx(0, 0, 0, name, 0, W - 8, big + 1, 2) <= big)
-			wrapx(fb, 5, y + 8, name, C_WHITE, W - 8, big, 2);
-		else
-			wrap(fb, 5, y + 7, name, C_WHITE, W - 9, (H - 18 - y - 6) / LINE);
-	}
+	wrap(fb, 5, y + 7, STR(c, EP(c, c->s_item).name), C_WHITE, W - 9, (H - 18 - y - 6) / LINE);     /* down to the bar */
 	if (!hints(c, fb, c->s_paused ? HINT_TRACK("Play") : HINT_TRACK("Pause"), 18, hint_on(c)))
 		draw_sleep(c, fb, 0, 0);
 	draw_bar(c, fb, (u32)music_sec(c) * 1000, music_total(c) * 1000, c->s_paused, 0);
@@ -3504,19 +3492,19 @@ static s32 sleep_screen(struct ctx *c, s32 i)
 			u8 *fb = backbuf(c);
 			const char *name = noise_name(c, c->noise_id[i]);
 			char t[16];
+			s32 y;
 			on = is;
 			WHERE("sleep sound");
 			fill(fb, 0, 0, W, H, C_BLACK);
 			/* in the middle of the screen; the controls come under it */
 			center(fb, 30, on ? "Playing" : "Stopped", on ? C_MARK : C_GREY, 1);
-			if (text_w(name, 2) <= W - 4)
-				center(fb, 48, name, C_WHITE, 2);
-			else if (text_w(name, 1) <= W - 4)
-				center(fb, 50, name, C_WHITE, 1);
+			y = 46 + LINE;
+			if (text_w(name, 1) <= W - 4)
+				center(fb, 46, name, C_WHITE, 1);
 			else
-				wrap(fb, 5, 46, name, C_WHITE, W - 9, 2);
+				y = 46 + LINE * wrap(fb, 5, 46, name, C_WHITE, W - 9, 2);
 			if (sleep_str(c, t))
-				center(fb, 80, t, C_GREY, 1);
+				center(fb, y + 5, t, C_GREY, 1);
 			corner(c, fb, 3);
 			hints(c, fb, on ? HINT_SOUND("Stop") : HINT_SOUND("Play"), 0, hint_on(c));
 			show(c);
@@ -3630,7 +3618,7 @@ static u32 radio_near(struct ctx *c, s32 d)
 	return best;
 }
 
-/* The radio's playing screen: the frequency, large; how strong the station
+/* The radio's playing screen: the frequency; how strong the station
  * is; whether it is kept; the controls. Grey when the radio is off. */
 static void radio_draw(struct ctx *c)
 {
@@ -3640,16 +3628,16 @@ static void radio_draw(struct ctx *c)
 	WHERE("radio");
 	fill(fb, 0, 0, W, H, C_BLACK);
 	freq_str(t, c->fm_freq);
-	x = text(fb, 6, 34, t, on ? C_WHITE : C_DIM, 2, 0);
-	text(fb, x + 2, 42, "MHz", C_GREY, 1, 0);
+	x = text(fb, 8, 30, t, on ? C_WHITE : C_DIM, 1, 0);
+	text(fb, x + 4, 30, "MHz", C_GREY, 1, 0);
 	for (i = 0; i < 4 && on; i++)
-		fill(fb, W - 30 + i * 6, 46 - i * 4, 4, 4 + i * 4, i < bars ? C_ACCENT : C_SEL);
+		fill(fb, W - 30 + i * 6, 34 - i * 4, 4, 4 + i * 4, i < bars ? C_ACCENT : C_SEL);
 	if (!on)
 		text(fb, 8, 10, "Radio off", C_GREY, 1, 0);
 	else if (kept)
 		text(fb, 8, 10, c->fm_unsaved ? "Saved " I_SD " ?" : "Saved", C_MARK, 1, 0);
 	if (sleep_str(c, t))
-		text(fb, 8, 60, t, C_GREY, 1, 0);
+		text(fb, 8, 50, t, C_GREY, 1, 0);
 	/* the dial: the band, a tick for each saved station, and where it is tuned */
 	fill(fb, 10, 91, 141, 1, C_DIM);
 	for (i = 0; i < c->fm_n; i++)
