@@ -245,57 +245,45 @@ static void fill(u8 *fb, s32 x, s32 y, s32 w, s32 h, u16 col)
 	}
 }
 
-static s32 ink(const u16 *g, s32 w, s32 x, s32 y)
-{
-	return x >= 0 && x < w && y >= 0 && y < FONT_ROWS ? g[x] >> y & 1 : 0;
-}
-
 /*
- * The 24 px size: every pixel of a glyph (columns g, w of them) becomes 2x2,
- * by one rule that looks at the 4x4 pixels around each quarter. First the
- * slopes and curves get smooth, quad() for each quarter:
- *
- *     a b c      e is the pixel, a the way the quarter points. The quarter
- *     d e f      is e, but turned round (ink to none, none to ink) where e
- *     g h .      is the corner (b and d are not as e, f and h are) of a
- *                step in a slope or curve (c or g is as e). Ink that has
- *                ink at a stays: two strokes touch there. It gives 2 then.
- *
- * Then the strokes get one pixel thinner than twice as wide: what has no ink
- * at its right or under it goes, except where two strokes touch.
+ * The large text, a font of its own that was drawn at 24 px: the glyph number
+ * i of font.h, packed by pack() in font.py, from x on and standing on line y.
+ * Returns how far it is to the next one; with fb 0 only that.
  */
-static s32 quad(const u16 *g, s32 w, s32 cx, s32 cy)
+static s32 glyph24(u8 *fb, s32 x, s32 y, s32 i, u16 col)
 {
-	s32 px = cx >> 1, py = cy >> 1, dx = cx & 1 ? 1 : -1, dy = cy & 1 ? 1 : -1;
-	s32 e = ink(g, w, px, py), a = ink(g, w, px + dx, py + dy);
-	if (ink(g, w, px, py + dy) == e || ink(g, w, px + dx, py) == e)
-		return e;
-	if (e && a)
-		return 2;
-	return e ^ (ink(g, w, px - dx, py) == e && ink(g, w, px, py - dy) == e &&
-		    (ink(g, w, px - dx, py + dy) == e || ink(g, w, px + dx, py - dy) == e));
-}
-
-static void glyph2x(u8 *fb, s32 x, s32 y, const u16 *g, s32 w, u16 col)
-{
-	s32 cx, cy;
-	for (cx = 0; cx < w * 2; cx++)
-		for (cy = 0; cy < FONT_ROWS * 2; cy++) {
-			s32 e = quad(g, w, cx, cy);
-			if (e == 2 || (e && quad(g, w, cx + 1, cy) && quad(g, w, cx, cy + 1)))
-				fill(fb, x + cx, y + cy, 1, 1, col);
-		}
+	u32 v = big_head[i];
+	s32 w = v >> 5 & 31, h = v >> 10 & 31, at = 0, k, run, on = 0;
+	const u8 *p = big_runs;
+	if (!fb)
+		return v & 31;
+	for (k = 0; k < i; k++)
+		p += big_head[k] >> 24;
+	if (v >> 23 & 1)
+		glyph24(fb, x, y, *p++, col);           /* the letter under an accent */
+	x += (s32)(v >> 15 & 7) - 2;
+	y += (s32)(v >> 18 & 31) - 24;
+	for (k = 0; at < w * h; k++) {
+		run = p[k / 2] >> (k & 1) * 4 & 15;
+		for (i = 0; i < run; i++, at++)
+			if (on)
+				fill(fb, x + at / h, y + at % h, 1, 1, col);
+		if (run < 15)
+			on = !on;
+	}
+	return v & 31;
 }
 
 /*
- * Draws text in the font of font.h at sc times its size (1 or 2; an icon at
- * any); at most n
- * characters when n is not 0. With fb 0 it only measures. Returns the x
- * after it. Every letter has its own width. y is a line two rows under a
- * glyph's top: capitals have their top at y - 1 and stand on y + 7, "g"
- * hangs down to y + 9. What the font lacks is drawn as a space. The bytes
- * from 0x80 on are the icons (icons.h): all ICON wide and high, as far above
- * the capitals as below, and one character each for n.
+ * Draws text: with sc 1 in the font of font.h, with sc 2 in the large one
+ * (icons at sc times their size); at most n characters when n is not 0. With
+ * fb 0 it only measures. Returns the x after it. Every letter has its own
+ * width. y is a line two rows under a glyph's top: capitals have their top at
+ * y - 1 and stand on y + 7, "g" hangs down to y + 9; large ones are from
+ * y - 2 to y + 15, "g" to y + 20, accents on capitals from y - 8. What the
+ * font lacks is drawn as a space. The bytes from 0x80 on are the icons
+ * (icons.h): all ICON wide and high, as far above the capitals as below, and
+ * one character each for n.
  */
 static s32 is_icon(char ch) { return (u8)ch >= 0x80 && (u8)ch < 0x80 + N_ICONS; }
 
@@ -314,10 +302,14 @@ static s32 text(u8 *fb, s32 x, s32 y, const char *s, u16 col, s32 sc, s32 n)
 				i = 0, g = font_cols;       /* the first one is the space */
 			w = font_w[i];
 			h = FONT_ROWS;
+			if (sc == 2) {
+				x += glyph24(fb, x, y + 16, i, col);
+				if (n && !--n)
+					break;
+				continue;
+			}
 		}
-		if (fb && sc == 2 && h != ICON)
-			glyph2x(fb, x, y - 2 * sc, g, w, col);
-		else for (cx = 0; fb && cx < w; cx++)
+		for (cx = 0; fb && cx < w; cx++)
 			for (cy = 0; cy < h; cy++)
 				if (g[cx] & (1 << cy))
 					fill(fb, x + cx * sc, y + (cy - 2) * sc, sc, sc, col);

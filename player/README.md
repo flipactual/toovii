@@ -159,11 +159,12 @@ The loader has only the characters of its own messages, which `font.py`
 reads from `loader.c`.
 
 Large text (messages, a track's name, a sleep sound, the radio's frequency,
-the clock) is the same font at 24 px (v36). There is no second font file:
-`glyph2x()` in `toovii.h` turns each pixel into 2x2 by one rule that looks
-at the 4x4 pixels around each quarter, the same for every glyph. Slopes and
-curves get smooth, square ends stay square, and strokes come out one pixel
-thinner than twice as wide (3 and 1 for the font's 2 and 1).
+the clock) is another font (v37), drawn at 24 px: New Century Schoolbook
+Bold, a bitmap font of the X Window System, free to use and change with the
+notice in `fonts/ncenB24.bdf`. Old Wake at twice its size never looked right,
+with any rule: its shapes are drawn for 12 px, and what is a clever pixel
+there is a lump at 24. `pack()` in `font.py` packs it into `font.h` (4 KB)
+and `glyph24()` in `toovii.h` draws it.
 
 Browse screens (the shelf, lists) have no hint lines; the sleep timer's row
 says `Press: Change` while it is the selected one. Without the panel the

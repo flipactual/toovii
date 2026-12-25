@@ -17,15 +17,16 @@ MEMORY
 
 SECTIONS
 {
+	.text : {
+		*(.text.loader_main)
+		*(.text .text.*)
+		*(.rodata.big_*)           /* no room for it in RODAT */
+	} > MAIN
 	.r_main : {
 		*(.rodata .rodata.*)
 		*(.rodata.str*)
 		*(.data.rel.ro .data.rel.ro.*)
 	} > RODAT
-	.text : {
-		*(.text.loader_main)
-		*(.text .text.*)
-	} > MAIN
 	.data : { *(.data .data.* .sdata .sdata.*) } > MAIN
 	.bss : { *(.bss .bss.* .sbss .sbss.* COMMON) } > MAIN
 	/DISCARD/ : { *(.comment) *(.note*) }
