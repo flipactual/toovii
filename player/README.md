@@ -159,10 +159,11 @@ The loader has only the characters of its own messages, which `font.py`
 reads from `loader.c`.
 
 Large text (messages, a track's name, a sleep sound, the radio's frequency,
-the clock) is the same font at 24 px (v35). There is no second font file:
+the clock) is the same font at 24 px (v36). There is no second font file:
 `glyph2x()` in `toovii.h` turns each pixel into 2x2 by one rule that looks
-at the 3x3 pixels around it, the same for every glyph. Slopes and curves
-get smooth, square ends and dots stay square.
+at the 4x4 pixels around each quarter, the same for every glyph. Slopes and
+curves get smooth, square ends stay square, and strokes come out one pixel
+thinner than twice as wide (3 and 1 for the font's 2 and 1).
 
 Browse screens (the shelf, lists) have no hint lines; the sleep timer's row
 says `Press: Change` while it is the selected one. Without the panel the

@@ -252,28 +252,37 @@ static s32 ink(const u16 *g, s32 w, s32 x, s32 y)
 
 /*
  * The 24 px size: every pixel of a glyph (columns g, w of them) becomes 2x2,
- * by one rule that looks at the 3x3 pixels around it. For each quarter:
+ * by one rule that looks at the 4x4 pixels around each quarter. First the
+ * slopes and curves get smooth, quad() for each quarter:
  *
  *     a b c      e is the pixel, a the way the quarter points. The quarter
  *     d e f      is e, but turned round (ink to none, none to ink) where e
  *     g h .      is the corner (b and d are not as e, f and h are) of a
  *                step in a slope or curve (c or g is as e). Ink that has
- *                ink at a stays: two strokes touch there.
+ *                ink at a stays: two strokes touch there. It gives 2 then.
  *
- * So slopes and curves get smooth, and square ends and dots stay square.
+ * Then the strokes get one pixel thinner than twice as wide: what has no ink
+ * at its right or under it goes, except where two strokes touch.
  */
+static s32 quad(const u16 *g, s32 w, s32 cx, s32 cy)
+{
+	s32 px = cx >> 1, py = cy >> 1, dx = cx & 1 ? 1 : -1, dy = cy & 1 ? 1 : -1;
+	s32 e = ink(g, w, px, py), a = ink(g, w, px + dx, py + dy);
+	if (ink(g, w, px, py + dy) == e || ink(g, w, px + dx, py) == e)
+		return e;
+	if (e && a)
+		return 2;
+	return e ^ (ink(g, w, px - dx, py) == e && ink(g, w, px, py - dy) == e &&
+		    (ink(g, w, px - dx, py + dy) == e || ink(g, w, px + dx, py - dy) == e));
+}
+
 static void glyph2x(u8 *fb, s32 x, s32 y, const u16 *g, s32 w, u16 col)
 {
 	s32 cx, cy;
 	for (cx = 0; cx < w * 2; cx++)
 		for (cy = 0; cy < FONT_ROWS * 2; cy++) {
-			s32 px = cx / 2, py = cy / 2, dx = cx & 1 ? 1 : -1, dy = cy & 1 ? 1 : -1;
-			s32 e = ink(g, w, px, py);
-			if (!(e && ink(g, w, px + dx, py + dy)) && ink(g, w, px, py + dy) != e && ink(g, w, px + dx, py) != e &&
-			    ink(g, w, px - dx, py) == e && ink(g, w, px, py - dy) == e &&
-			    (ink(g, w, px - dx, py + dy) == e || ink(g, w, px + dx, py - dy) == e))
-				e = !e;
-			if (e)
+			s32 e = quad(g, w, cx, cy);
+			if (e == 2 || (e && quad(g, w, cx + 1, cy) && quad(g, w, cx, cy + 1)))
 				fill(fb, x + cx, y + cy, 1, 1, col);
 		}
 }
