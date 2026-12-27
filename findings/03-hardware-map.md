@@ -1,5 +1,7 @@
 # 03 — Tiivoo-2 hardware map (from stock firmware)
 
+> The SDK test build described here (`board/`, `build/build.sh`, `build/jl-postbuild.sh`, the key file, `tools/stock_loader.py`) was dropped for a patch on stock firmware (see 06) and removed from the repo. Last commit with it: `5bf9960`.
+
 All of this comes from stock `tiivoo.ufw` (v316086), decrypted with chip key `0x3496`.
 `app.bin` maps at VA `0x6000100`. `.data` sits at app.bin `0x1af4f0` and loads to RAM `0x107040`.
 Run `python3 tools/hwmap.py app.bin` to regenerate the tables below.

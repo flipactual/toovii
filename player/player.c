@@ -545,11 +545,6 @@ static void message4(struct ctx *c, const char *icon, const char *big, const cha
 	show(c);
 }
 
-static void message(struct ctx *c, const char *big, const char *l1, const char *l2)
-{
-	message4(c, 0, big, l1, l2, 0);
-}
-
 static char *num(char *d, u32 v, u32 digits)
 {
 	char t[10];

@@ -5,7 +5,7 @@
 v22 after the first review round and v24 after the second ("Review round 1"
 and "2" below; the later is current wherever sections differ). The loader
 changed, so the device step is a flash write of the loader (`mkplayer.py`,
-image in `toovii-build/v24/`) plus a card copy.
+image in `toovii-build/v39/`) plus a card copy.
 `TOOVII.BIN` is 21 476 bytes of the 36 816 that fit; the loader is 1584 +
 613 bytes of the 4038 + 852 it may use.
 
@@ -340,7 +340,7 @@ above, this is current.
 - **Flash image.** `mkplayer.py` refuses a base dump, and so an output,
   longer than 0x1D0000 bytes (the code area): the settings behind it are
   never in an image. The v24 image is made from `stock-flash-0x000000.bin`
-  (1 900 544 bytes) and is in `toovii-build/v24/` with its SHA-1.
+  (1 900 544 bytes); the newest one is in `toovii-build/v39/` with its SHA-1.
 - **Voice setting.** Byte 257 of the settings block is written to
   `sys_config.cfg` with the rest at power-off (0x604fc9a). So the 0 the
   player keeps there is saved: Divoom's spoken prompts stay off, also under

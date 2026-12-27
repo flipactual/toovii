@@ -1,5 +1,7 @@
 # 04 — First flash and recovery
 
+> The SDK test build described here (`board/`, `build/build.sh`, `build/jl-postbuild.sh`, the key file, `tools/stock_loader.py`) was dropped for a patch on stock firmware (see 06) and removed from the repo. Last commit with it: `5bf9960`.
+
 ## Go / no-go
 
 **NO-GO until the dongle is here and a full 2 MB flash dump is saved.** Flashing is dongle-only (see Step 2).

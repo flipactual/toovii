@@ -1,5 +1,7 @@
 # Finding 02 — Toolchain gate: SDK builds on ARM64 Linux
 
+> The SDK test build described here (`board/`, `build/build.sh`, `build/jl-postbuild.sh`, the key file, `tools/stock_loader.py`) was dropped for a patch on stock firmware (see 06) and removed from the repo. Last commit with it: `5bf9960`.
+
 Date: 2026-11-29.
 
 **Bottom line: GO.** The stock Jieli AC701N/BR28 soundbox SDK
