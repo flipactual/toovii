@@ -225,7 +225,7 @@ void loader_main(void *arg)
 			run(arg);       /* does not come back */
 		}
 		if (r < 0) {
-			say(I_SD, "Bad file", "Copy TOOVII.BIN again", 0, I_BACK " Hold: Power off");
+			say(I_CARD, "Bad file", "Copy TOOVII.BIN again", 0, I_BACK " Hold: Power off");
 			shown = -1;
 			/* until that card is taken out */
 			do {
@@ -240,7 +240,7 @@ void loader_main(void *arg)
 		}
 		/* the card can take a moment to mount after power-on */
 		if (shown != 1 && (shown || timer_get_ms() - t0 > 2500)) {
-			say(I_SD, "Insert card", "With TOOVII.BIN on it", 0, I_BACK " Hold: Power off");
+			say(I_CARD, "Insert card", "With TOOVII.BIN on it", 0, I_BACK " Hold: Power off");
 			shown = 1;
 		}
 		if (idle(&k, bl, 50) == 1 && timer_get_ms() - t0 > 5000)

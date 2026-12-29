@@ -58,7 +58,7 @@ def load(path):
 # ---------- icons ----------
 # One size: every icon is SIZE x SIZE and touches the edges of that box, at
 # least top and bottom or left and right. Drawn by text() for the bytes 0x80
-# and up (icons.h has a string macro for each: I_SD " INSERT CARD"). The
+# and up (icons.h has a string macro for each: I_MOON " 30m"). The
 # first LOADER_ICONS of them are all the loader has.
 #
 # The controls: the joystick is a cross when it is pressed, and two arrows
@@ -66,19 +66,6 @@ def load(path):
 # its mark, the Back button an arrow that turns back.
 SIZE = 11
 ICONS = [
-('SD', 'the microSD card', """
- ########..
- #.#.#.##..
- #.#.#.###.
- #.#.#.###.
- #########.
- ########..
- ########..
- #########.
- ##########
- ##########
- ##########
-"""),
 ('JOY', 'the joystick: a cross; it comes with PRESS or HOLD', """
  ...#####...
  ...#####...
@@ -224,50 +211,53 @@ ICONS = [
 """),
 ]
 ICONS = [(n, w, [r.strip().ljust(SIZE, '.') for r in g.strip().split("\n")]) for n, w, g in ICONS]
-LOADER_ICONS = 4
+LOADER_ICONS = 3
 
 # The microSD card of a whole-screen message (panel() in toovii.h), drawn at
-# its own size: # white, o the cheeks.
+# its own size, in white: the outline of a real one from its label side, traced
+# from a photo, the end that goes in at the top. There is no
+# small one: at 11 pixels it cannot be read.
 CARD = """
- ...###################........
- ..#####################.......
- .#######################......
- .###..###..###..###..###......
- ####..###..###..###..####.....
- ####..###..###..###..####.....
- ####..###..###..###..####.....
- ####..###..###..###..####.....
- #########################.....
- ###########################...
- ############################..
- #############################.
- #############################.
- ##############################
- ##############################
- ##############################
- ##############################
- #######..############..#######
- ######.#..##########.#..######
- ######....##########....######
- ######....##########....######
- #######..############..#######
- ############.####.############
- ###oooo#####.####.#####oooo###
- ###oooo######....######oooo###
- ##############################
- ##############################
- ##############################
- ##############################
- ##############################
- ##############################
- ##############################
- .############################.
- .############################.
- ..##########################..
- ...########################...
- .......####........####.......
- .......####........####.......
- ......#####........#####......
+ ...###################.......
+ ..#####################......
+ .#######################.....
+ #########################....
+ #########################....
+ #########################....
+ #########################....
+ #########################....
+ #########################....
+ #########################....
+ #########################....
+ #########################....
+ #########################....
+ #########################....
+ ##########################...
+ ###########################..
+ ############################.
+ #############################
+ #############################
+ #############################
+ #############################
+ ###########################..
+ ###########################..
+ ###########################..
+ ############################.
+ #############################
+ #############################
+ #############################
+ #############################
+ #############################
+ #############################
+ #############################
+ #############################
+ #############################
+ #############################
+ #############################
+ #############################
+ #############################
+ .###########################.
+ ..#########################..
 """.split()
 
 def icons_h(out):
@@ -287,17 +277,14 @@ def icons_h(out):
             cols = [sum(1 << y for y in range(SIZE) if g[y][x] == '#') for x in range(SIZE)]
             f.write("  {%s},\n" % ",".join("0x%03x" % v for v in cols))
         f.write("#endif\n};\n")
-        assert all(len(r) == len(CARD[0]) <= 32 for r in CARD)
-        f.write("/* the large card: its rows, bit 0 at the left, and those of its cheeks */\n")
+        assert all(len(r) == len(CARD[0]) for r in CARD) and len(CARD[0]) <= 32
+        f.write("/* the large card: its rows, bit 0 at the left */\n")
+        f.write('#define I_CARD "\\x01"   /* asks panel() for it; text() does not draw it */\n')
         f.write("#define CARD_W %d\n#define CARD_H %d\n" % (len(CARD[0]), len(CARD)))
-        cheeks = [y for y, r in enumerate(CARD) if "o" in r]
-        f.write("#define CARD_CHEEKS %d   /* the first row with them; all such rows are the same */\n#define CARD_CHEEKS_H %d\n" % (cheeks[0], len(cheeks)))
-        bits = lambda r, c: sum(1 << x for x, v in enumerate(r) if v == c)
-        assert len({bits(CARD[y], "o") for y in cheeks}) == 1 and cheeks[-1] - cheeks[0] + 1 == len(cheeks)
-        f.write("#define CARD_CHEEKS_X 0x%xu\n" % bits(CARD[cheeks[0]], "o"))
+        rows = [sum(1 << x for x, v in enumerate(r) if v == "#") for r in CARD]
         f.write("static const unsigned big_card[CARD_H] = {\n")
-        for i in range(0, len(CARD), 8):
-            f.write("  " + ",".join("0x%x" % bits(r, "#") for r in CARD[i:i+8]) + ",\n")
+        for i in range(0, len(rows), 8):
+            f.write("  " + ",".join("0x%xu" % v for v in rows[i:i+8]) + ",\n")
         f.write("};\n")
 
 def loader_chars():

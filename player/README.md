@@ -120,10 +120,10 @@ after any key but the knob, as a dark panel over the lower part of the
 screen; the screen is laid out without them and nothing on it moves when
 they come. A video has them only while it is paused, over the picture just
 above its bar, for 4 s after the key; a video that plays never has them.
-Home's first row says what the Back button does there for those 4 s and
-is the date otherwise. Screens that are a question or an error ("Delete?",
-"Save?", "Stopped", "Insert card", "No radio", "List full", the timer's warning)
-keep their line or two: there it is the point. `hint_touch()`, `hints()`
+Home has none: its first row is the date and the clock. Screens that are a
+question or an error ("Delete?", "Save?", "Stopped", "Insert card", "No
+radio", "List full", the timer's warning) keep their line or two: there it
+is the point. `hint_touch()`, `hints()`
 in `player.c`; the test is h9-hints.
 
 - the knob is a solid disc with a nick in its rim: `Volume`, and again
@@ -133,8 +133,8 @@ in `player.c`; the test is h9-hints.
   arrows with the stick between them are a push: left or right (`Seek`,
   `Tune`), or up or down, which is spelled out, `Up: Prev  Down: Next` (on
   the radio `Station`: up is up the dial)
-- Back is an arrow that turns back: `Back`, `No`, `Stop`, and on Home's
-  first row and the loader's screens `Hold: Power off`
+- Back is an arrow that turns back: `Back`, `No`, `Stop`, and on the
+  loader's screens `Hold: Power off`
 - the last line has Back at its left and the joystick's press or hold at its right,
   as the two controls are under the screen (the knob, the Back button, the
   joystick, from left to right)
@@ -167,8 +167,8 @@ Browse screens (the shelf, lists) have no hint lines; the sleep timer's row
 says `Press: Change` while it is the selected one. Without the panel the
 radio's screen has, under the frequency, the dial: the band, a tick for
 each saved station and a mark where it is tuned. The
-pictures are in `font.py` (one list, all of them 11x11; the card with a
-face on a whole-screen message is `CARD` there, drawn by `draw_card()`); the lines are strings
+pictures are in `font.py` (one list, all of them 11x11; the large
+card on a whole-screen message is `CARD` there, drawn by `draw_card()`); the lines are strings
 in `player.c` (`HINT_...`) drawn by `hint_strip()` in `toovii.h`. How they
 were read by people who were told nothing: findings/07, "Hints, v28" and
 "Round 6, v29".

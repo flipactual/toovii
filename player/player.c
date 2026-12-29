@@ -123,7 +123,7 @@ struct menu {
 	const char *hint;                           /* the hint strip: icons for what the keys do */
 	u8 big;                                     /* four high rows */
 	u8 nums;                                    /* the names may start with a number: a column of its own */
-	u8 plain;                                   /* the title is a hint or the date: grey, one line */
+	u8 plain;                                   /* the title is the date: grey, one line */
 };
 
 struct sys_time { u16 year; u8 month, day, hour, min, sec, pad; };
@@ -317,7 +317,6 @@ static void host_message(const char *s)
 #define HINT_RADIO(hold) H_RADIO I_JOY " Press: Radio off\n" H_BACK "\t" I_JOY " Hold: " hold
 #define HINT_RADIO_FULL H_RADIO I_JOY " Press: Radio off\n" H_BACK
 #define HINT_RADIO_OFF I_JOY " Press: Radio on\n" H_BACK
-#define HINT_OFF I_BACK " Hold: Power off"
 #define HINT_CLOSE H_BACK
 #define HINT_ASK I_BACK " No" H_PRESS("Yes")
 
@@ -543,6 +542,11 @@ static void message4(struct ctx *c, const char *icon, const char *big, const cha
 	host_message(big ? big : "(icon)");
 	panel(backbuf(c), icon, big, l1, l2, hint);
 	show(c);
+}
+
+static void message(struct ctx *c, const char *big, const char *l1, const char *l2)
+{
+	message4(c, 0, big, l1, l2, 0);
 }
 
 static char *num(char *d, u32 v, u32 digits)
@@ -1563,7 +1567,7 @@ static s32 lib_load(struct ctx *c, s32 kind)
 	}
 	total = FS_COUNT(c->lb->fs);
 	if (total > 40)
-		message4(c, I_SD, "Reading", 0, 0, 0);
+		message4(c, I_CARD, "Reading", 0, 0, 0);
 	for (i = 1; i <= total; i++) {
 		housekeeping(c);
 		lib_add(c, (u32)i);
@@ -2256,7 +2260,7 @@ static void play_from(struct ctx *c, s32 k)
 			fill(fb, 0, 0, W, H, C_BLACK);
 			center(fb, 20, c->too_big ? "Too long" : "Can't play", C_WHITE, 1);
 			wrap(fb, 5, 44, STR(c, EP(c, ep_video(c, k)).name), C_GREY, 150, 5);
-			center(fb, 114, c->too_big ? "Run toovii-add again" : I_SD " ?", C_GREY, 1);
+			center(fb, 114, c->too_big ? "Run toovii-add again" : "Check the card", C_GREY, 1);
 			show(c);
 			wait_ms(c, 2500);
 			flush(c);
@@ -3050,7 +3054,7 @@ static void draw_menu(struct ctx *c, struct menu *m)
 	if (m->title || m->corner) {
 		y0 = m->title && !m->plain ? title(fb, m->title) : 1 + LINE;
 		if (m->title && m->plain)
-			hint_run(fb, COL_X, 3, m->title, &end);       /* Home: what the Back button does there */
+			hint_run(fb, COL_X, 3, m->title, &end);       /* Home: the date */
 		if (m->corner && !corner(c, fb, 3))
 			text(fb, W - 5 - text_w(m->corner, 1), 3, m->corner, C_GREY, 1, 0);
 		fill(fb, 0, y0, W, 1, C_DIM);
@@ -3164,12 +3168,12 @@ static s32 lib_wait(struct ctx *c, s32 kind)
 			}
 			if (shown != n) {
 				if (n)
-					message4(c, I_SD, "Insert card", kind == L_MUSIC ? "With a Music folder" : "With a Videos folder",
+					message4(c, I_CARD, "Insert card", kind == L_MUSIC ? "With a Music folder" : "With a Videos folder",
 					         0, HINT_CLOSE);
 				else if (kind == L_MUSIC)
-					message4(c, I_SD, "No music", "Put a folder per album", "in Music on the card", HINT_CLOSE);
+					message4(c, I_CARD, "No music", "Put a folder per album", "in Music on the card", HINT_CLOSE);
 				else
-					message4(c, I_SD, "No videos", "Put a folder per show", "in Videos on the card", HINT_CLOSE);
+					message4(c, I_CARD, "No videos", "Put a folder per show", "in Videos on the card", HINT_CLOSE);
 				shown = n;
 			}
 		}
@@ -3630,7 +3634,7 @@ static void radio_draw(struct ctx *c)
 	if (!on)
 		text(fb, 8, 10, "Radio off", C_GREY, 1, 0);
 	else if (kept)
-		text(fb, 8, 10, c->fm_unsaved ? "Saved " I_SD " ?" : "Saved", C_MARK, 1, 0);
+		text(fb, 8, 10, c->fm_unsaved ? "Not on card" : "Saved", C_MARK, 1, 0);
 	if (sleep_str(c, t))
 		text(fb, 8, 50, t, C_GREY, 1, 0);
 	/* the dial: the band, a tick for each saved station, and where it is tuned */
@@ -4003,7 +4007,6 @@ static s32 home(struct ctx *c)
 	m.mark = home_mark;
 	m.big = 1;
 	flush(c);
-	hint_touch(c);
 	for (;;) {
 		if (redraw || now() - drawn >= 5000) {
 			const char *what = playing(c);
@@ -4021,11 +4024,10 @@ static s32 home(struct ctx *c)
 			/* "!": started again after a crash (the loader's ARG_OPEN) */
 			if (c->open)
 				scat(e, " !");
-			/* what the Back button does here, for a while; then the date */
-			m.title = hint_on(c) ? HINT_OFF : date[0] ? date : 0;
+			m.title = date[0] ? date : 0;
 			m.plain = 1;
-			hint_said(c, hint_on(c));
-			m.corner = top[0] && !hint_on(c) ? top : " ";  /* no room for both */
+			hint_said(c, 0);
+			m.corner = top[0] ? top : " ";
 			WHERE("home");
 			draw_menu(c, &m);
 			drawn = now();
