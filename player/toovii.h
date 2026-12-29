@@ -383,28 +383,25 @@ static void hint_strip(u8 *fb, const char *hint)
 	hint_lines(fb, H - h + 6, hint);
 }
 
-/* The microSD card with a face, its top at y, in the middle. */
+/* The microSD card, large, its top at y, in the middle. */
 static void draw_card(u8 *fb, s32 y)
 {
 	s32 i, x;
 	for (i = 0; i < CARD_H; i++)
-		for (x = 0; x < CARD_W; x++) {
+		for (x = 0; x < CARD_W; x++)
 			if (big_card[i] >> x & 1)
 				fill(fb, (W - CARD_W) / 2 + x, y + i, 1, 1, C_WHITE);
-			else if (i >= CARD_CHEEKS && i < CARD_CHEEKS + CARD_CHEEKS_H && CARD_CHEEKS_X >> x & 1)
-				fill(fb, (W - CARD_W) / 2 + x, y + i, 1, 1, C_MARK);
-		}
 }
 
-/* A whole-screen message: an icon (large; the card has a face) or none, a word or two in white, up
+/* A whole-screen message: an icon (the card has a large one) or none, a word or two in white, up
  * to two grey lines, and the controls. */
 static void panel(u8 *fb, const char *icon, const char *big, const char *l1, const char *l2, const char *hint)
 {
 	s32 y = 44;
 	fill(fb, 0, 0, W, H, C_BLACK);
 	if (icon) {
-		if (*icon == *I_SD)
-			draw_card(fb, 10);
+		if (*icon == *I_CARD)
+			draw_card(fb, 8);
 		else
 			center(fb, big ? 14 : 50, icon, C_WHITE, 3);
 		y = 56;
