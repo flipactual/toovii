@@ -1,5 +1,7 @@
 # 05 — Updating over Bluetooth (no dongle)
 
+> The SDK test build described here (`board/`, `build/build.sh`, `build/jl-postbuild.sh`, the key file, `tools/stock_loader.py`) was dropped for a patch on stock firmware (see 06) and removed from the repo. Last commit with it: `5bf9960`.
+
 > **Warning (2026-11-29): v5 flashed over Bluetooth bricked the speaker** (no screen, Bluetooth or USB; TF-card
 > recovery did not work). Do not flash any test build this way. Wait for the USB dongle, dump the full flash
 > first (findings/04 Step 1), and only flash builds that have a tested way back.
