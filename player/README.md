@@ -42,6 +42,7 @@ show as the album "Tracks".
 
 ```sh
 brew install ffmpeg
+swiftc -O tools/toovii-add.swift -o tools/toovii-add
 tools/toovii-add ~/Movies/"Time Team" ~/Movies/"Some Show"
 ```
 

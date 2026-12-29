@@ -22,7 +22,7 @@ See [`findings/01-firmware-decrypt.md`](findings/01-firmware-decrypt.md) for the
 ## Repo layout
 
 - `findings/` — written conclusions.
-- `tools/` — scripts to reproduce the decrypt (`crcmod.py` shim + `unpack.sh`), and `toovii-add`, which puts videos on the card.
+- `tools/` — scripts to reproduce the decrypt (`crcmod.py` shim + `unpack.sh`), and `toovii-add.swift`, which puts videos on the card.
 - `player/` — the video player (C for the pi32v2 core), its patcher and an offline test.
 - `evidence/` — regenerated string dumps and metadata (no copyrighted binaries).
 

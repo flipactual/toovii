@@ -185,7 +185,7 @@ Idle auto-off counter: `[[0x124F70+736]+12]`, reset every second by the player (
 
 ## File format
 
-See `tools/toovii-add`. The card holds `VIDEOS/<Show>/<Episode>.tvv` (no list
+See `tools/toovii-add.swift`. The card holds `VIDEOS/<Show>/<Episode>.tvv` (no list
 file; see "Loader and folder scan" below). Each
 .TVV is a 512-byte header, raw frames, then the MP3 at a 512-aligned offset.
 Default 12 fps: 480 KB/s from a 1-bit 12 MHz card. The player reads frames in
